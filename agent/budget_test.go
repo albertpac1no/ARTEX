@@ -404,3 +404,46 @@ func TestPlanningProviderHardExhaustedRefusesBeforeTransport(t *testing.T) {
 		t.Fatalf("hard-exhausted provider still invoked inner transport: calls=%d, want 1", inner.calls)
 	}
 }
+
+func TestUSDBudgetTriggersWrapup(t *testing.T) {
+	l := NewBudgetLedgerWithUSD(NewBudget(0, 0), NewBudget(0, 0), 2.0)
+	if l == nil {
+		t.Fatal("usd-only ledger must not be nil")
+	}
+	st := l.State()
+	if !st.Plan || !st.Dispatch || st.USDCap != 2.0 {
+		t.Fatalf("initial state = %+v", st)
+	}
+	l.SetUSDSpent(1.0)
+	if st := l.State(); !st.Plan {
+		t.Fatalf("1.0/2.0 should still plan: %+v", st)
+	}
+	// 95% of the cap enters the wrap-up reserve: dispatch stops, plan stops.
+	l.SetUSDSpent(1.95)
+	st = l.State()
+	if st.Dispatch || st.Plan || !st.AtMargin {
+		t.Fatalf("at margin: %+v", st)
+	}
+	if stringContains(st.Line(), "usd $1.95 of $2.00") == false {
+		t.Fatalf("line missing usd: %s", st.Line())
+	}
+	l.SetUSDSpent(2.0)
+	if st := l.State(); !st.HardExhausted {
+		t.Fatalf("at cap should be hard exhausted: %+v", st)
+	}
+	if l.BeginWrapup() != true || l.BeginWrapup() != false {
+		t.Fatal("wrapup must run exactly once")
+	}
+	if NewBudgetLedgerWithUSD(NewBudget(0, 0), NewBudget(0, 0), 0) != nil {
+		t.Fatal("no budget must stay nil")
+	}
+}
+
+func stringContains(s, sub string) bool {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return true
+		}
+	}
+	return false
+}

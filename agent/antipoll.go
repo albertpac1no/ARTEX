@@ -172,7 +172,7 @@ func builtinPollTool(name string) bool {
 func platformToolResetsPoll(name string) bool {
 	switch name {
 	case "SearchExtraTools", "ask_operator", "record_fact", "record_coverage",
-		"Skill", "TodoWrite", "knowledge_lookup",
+		"Skill", "TodoWrite", "knowledge_lookup", "cve_playbook_lookup", "action_policy", "bind_oob_evidence", "attach_finding_evidence", "origin_discover", "defense_brief", "crypto_gate_check", "cleanup_manifest",
 		"Read", "Write", "Edit", "MultiEdit", "LS", "Glob", "Grep",
 		"report_finding", "insert_assets", "report_planning_wait":
 		return true

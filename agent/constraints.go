@@ -15,8 +15,10 @@ func constraintBlock(ts *db.ExplorationStore) string {
 	if ts == nil {
 		return ""
 	}
+	policy, _ := ts.GetActionPolicy()
+	policySummary := policy.Summary()
 	rows, err := ts.ListConstraints()
-	if err != nil || len(rows) == 0 {
+	if (err != nil || len(rows) == 0) && policySummary == "" {
 		return ""
 	}
 	var allow, deny []string
@@ -31,7 +33,7 @@ func constraintBlock(ts *db.ExplorationStore) string {
 			deny = append(deny, "- "+text)
 		}
 	}
-	if len(allow) == 0 && len(deny) == 0 {
+	if len(allow) == 0 && len(deny) == 0 && policySummary == "" {
 		return ""
 	}
 	var b strings.Builder
@@ -43,6 +45,10 @@ func constraintBlock(ts *db.ExplorationStore) string {
 	if len(deny) > 0 {
 		b.WriteString("\nForbidden operations:\n")
 		b.WriteString(strings.Join(deny, "\n"))
+	}
+	if policySummary != "" {
+		b.WriteString("\nTyped action policy (also available via the action_policy tool; enforced by the platform where applicable):\n")
+		b.WriteString(policySummary)
 	}
 	b.WriteString("\nRestrictions apply to the actual destination and operation, not merely to a URL's spelling or the tool used. A known alias/CNAME, origin IP, Host/SNI override, redirect, proxy/SSRF route, alternative port, tool, or entry point that reaches a denied target for the forbidden operation is still denied, even when that route is separately listed in scope. A scope listing, ordinary allowance, or goal/intent is not an exception to a deny. Do not retry a platform authorization denial through another tool or route. A platform authorization denial is not a target defense or HTTP error to bypass. These techniques remain usable for otherwise-authorized destinations and operations with no applicable denial; merely sharing infrastructure does not establish target equivalence. If a destination's scope is genuinely unclear, stop only that action and report the uncertainty; discovery does not grant authorization.")
 	b.WriteString("\n(Distinguish target-scope boundaries from method/operation permissions. " +

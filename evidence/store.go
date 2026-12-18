@@ -412,6 +412,27 @@ AND NOT EXISTS(SELECT 1 FROM finding_traffic_bindings b WHERE b.snapshot_id=s.id
 		if err != nil {
 			return err
 		}
+		artifactRows, err := tx.Query(`SELECT sha256 FROM finding_artifacts`)
+		if err != nil {
+			return err
+		}
+		artifactRefs := map[string]bool{}
+		for artifactRows.Next() {
+			var hash string
+			if err := artifactRows.Scan(&hash); err != nil {
+				artifactRows.Close()
+				return err
+			}
+			artifactRefs[hash] = true
+		}
+		err = artifactRows.Err()
+		artifactRows.Close()
+		if err != nil {
+			return err
+		}
+		if err := s.collectBlobs(filepath.Join(s.Dir, "artifacts"), artifactRefs, now); err != nil {
+			return err
+		}
 		for _, root := range []string{filepath.Join(s.Dir, "blobs"), filepath.Join(s.Dir, ".staging")} {
 			err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 				if os.IsNotExist(err) {
@@ -440,6 +461,32 @@ AND NOT EXISTS(SELECT 1 FROM finding_traffic_bindings b WHERE b.snapshot_id=s.id
 			}
 		}
 		return nil
+	})
+}
+
+// collectBlobs removes unreferenced blob files older than the 24h grace period.
+func (s *Store) collectBlobs(root string, refs map[string]bool, now time.Time) error {
+	return filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		if refs[strings.TrimSuffix(entry.Name(), ".bin")] {
+			return nil
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		if now.Sub(info.ModTime()) < 24*time.Hour {
+			return nil
+		}
+		return os.Remove(path)
 	})
 }
 

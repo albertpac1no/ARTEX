@@ -33,12 +33,30 @@ type Input struct {
 	// row exists. Collapsing failure into absence would turn a database error into a
 	// statement about the finding.
 	Quality map[int64]db.FindingQuality
+
+	// Verified carries the task's standalone findings rows whose verification
+	// state is verified. Reconcile diffs them against Findings and the report
+	// appends a Reconciliation section for any gap (endgame "captured ≠ submitted").
+	Verified []db.VerifiedFindingRow
+
+	// OOBEvidence carries out-of-band callbacks bound to findings, keyed by
+	// finding node id. Supporting evidence only; it never upgrades verification.
+	OOBEvidence map[int64][]db.FindingOOBEvidence
+
+	// Artifacts carries visual/browser artifacts attached to findings, keyed by
+	// finding node id. Supporting evidence only; it never upgrades verification.
+	Artifacts map[int64][]db.FindingArtifact
+
+	// Cleanup carries the cleanup manifest appendix (created accounts/test
+	// artifacts recorded as cleanup_entry facts, plus teardown verification).
+	Cleanup *CleanupManifest
 }
 
 // reportMaxGaps caps the coverage gap list of the report; the rest is counted.
 const reportMaxGaps = 200
 
 type findingView struct {
+	NodeID    int64
 	VulnClass string
 	Name      string
 	Severity  string
@@ -60,7 +78,7 @@ func parseFinding(n *db.Node) findingView {
 		} `json:"evidence"`
 	}
 	_ = json.Unmarshal(n.Payload, &p)
-	return findingView{VulnClass: p.VulnClass, Name: p.Name, Severity: p.Severity, Summary: p.Summary, PoC: p.Evidence.PoC, Status: p.Status}
+	return findingView{NodeID: n.ID, VulnClass: p.VulnClass, Name: p.Name, Severity: p.Severity, Summary: p.Summary, PoC: p.Evidence.PoC, Status: p.Status}
 }
 
 var severities = [...]string{"Critical", "High", "Medium", "Low"}
@@ -214,12 +232,23 @@ func Markdown(in Input) string {
 			name := nz(f.Name, nz(f.VulnClass, "Uncategorized"))
 			fmt.Fprintf(&b, "### %d. %s\n\n", i+1, findingHeading(f.Severity, name))
 			writeFindingSummary(&b, name, f.Summary, false)
-			fmt.Fprintf(&b, "- **Status**: %s\n\n", nz(f.Status, "Not recorded"))
+			fmt.Fprintf(&b, "- **Status**: %s\n", nz(f.Status, "Not recorded"))
+			if evs := in.OOBEvidence[f.NodeID]; len(evs) > 0 {
+				renderOOBEvidence(&b, evs)
+			}
+			if arts := in.Artifacts[f.NodeID]; len(arts) > 0 {
+				renderArtifacts(&b, arts)
+			}
+			b.WriteString("\n")
 			writeAssessment(&b, f.Q, f.PoC, "####", true)
 			b.WriteString(staleReportNotice(f.Q.ReportStale()))
 			b.WriteString(detailedReport(reportBody(f.Q.Report, name, f.Severity), "**Detailed report:**"))
+			b.WriteString(renderRemediation(f.VulnClass))
 		}
 	}
+
+	b.WriteString(renderReconciliation(Reconcile(in)))
+	b.WriteString(RenderCleanupAppendix(in.Cleanup))
 
 	if c := in.Coverage; c != nil {
 		fmt.Fprintf(&b, "## Coverage gaps\n\n")

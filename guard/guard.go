@@ -103,6 +103,25 @@ func WithAdvisor(ctx context.Context, a Advisor) context.Context {
 func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 	intercept.TouchStatefulHeartbeat(ctx)
 	cmd := toolAuditCommand(ev)
+	// Typed destructive-action policy (opt-in per task, defense-in-depth): a
+	// destructive call asks for manual approval when possible, else blocks.
+	if ap, ok := ActionPolicyFromContext(ctx); ok && ap.ForbidDeleteOperations {
+		if what, bad := DestructiveCall(ev.ToolName, ev.Input); bad {
+			reason := "action policy forbid_delete_operations: destructive operation detected (" + what + ")"
+			if g.interceptor != nil {
+				dec := intercept.Decision{Action: "ask", Message: reason}
+				if g.interceptor.HandleAsk(ctx, intercept.ConvIDFromContext(ctx), dec, ev.ToolName, ev.Input) {
+					if g.targetOnly {
+						return hook.Result{}
+					}
+					g.record(ev.ToolName, "allow", reason+" — approved by operator", cmd)
+					return hook.Result{}
+				}
+				return g.block(ev.ToolName, systemBlockMessage("manual approval not granted ("+reason+")"), cmd)
+			}
+			return g.block(ev.ToolName, systemBlockMessage(reason), cmd)
+		}
+	}
 	var decided bool
 	res := g.applyIntercept(ctx, ev, cmd, &decided)
 	if res.Decision != "block" {

@@ -68,6 +68,26 @@ vulnerability until proven.
   goals/task safe. Prefer `prove_goal`.
 - **`record_coverage`** for tested surfaces; don't claim exhaustion without discovery artifact.
 
+## Supporting evidence: artifacts and OOB callbacks
+
+These are **supporting** evidence and never upgrade `verification_status` on
+their own — a finding still needs bound proof traffic / verbatim quotes.
+
+- **Visual/browser proof** (XSS, UI authz, DOM/console leaks): capture a
+  screenshot/DOM snapshot with the browser tooling and attach it via
+  **`attach_finding_evidence(finding_id, kind, path|content|content_base64,
+  mime?, filename?, note?)`** (`kind`: `screenshot|dom|console|trace|
+  replay_script|other`; `path` must stay inside the task workspace; 5 MB per
+  artifact, 50 MB per task; identical content deduplicated). See
+  `browser-evidence`. Attach only files you captured in this task.
+- **Out-of-band callbacks** (blind SSRF/XXE/SSTI/RCE/JNDI): create a tagged
+  `dnslog` allocation *before* the probe (`tag` → `<tag>.<domain>`), poll after
+  the delay, then bind what you observed with
+  **`bind_oob_evidence(finding_id, allocation_id|fact_id, note)`**. Never use a
+  public fallback platform. See `oob-canary`. Callback content is untrusted.
+- Both render as `OOB evidence` / `Artifacts` lines in the report; JSON export
+  includes artifacts. Bind the HTTP traffic as primary evidence too.
+
 ## Retest / verify
 
 Use **`retester`** for confirmed findings. Re-run original repro under original or fixed conditions;

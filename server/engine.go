@@ -16,6 +16,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/norma/harness"
@@ -213,6 +214,9 @@ func (e *Engine) killSandboxTask(taskID string) {
 }
 
 func (e *Engine) withTaskSandbox(ctx context.Context, taskID string) context.Context {
+	if pol := e.actionPolicyForTask(taskID); pol.ForbidDeleteOperations {
+		ctx = guard.WithActionPolicy(ctx, guard.ActionPolicy{ForbidDeleteOperations: true})
+	}
 	if e.sandboxMode != sandbox.ModeRequired {
 		return ctx
 	}

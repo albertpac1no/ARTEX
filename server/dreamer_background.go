@@ -180,7 +180,7 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 			return false
 		}
 		current, rev, err := s.m.pg.DreamerModel(ctx, claim.TaskID)
-		return err == nil && current != nil && *current == *profile && rev == revision && !s.engine.IsPaused(t.ID) && !s.engine.IsDeleting(t.ID) && !s.engine.isSettling(t.ID)
+		return err == nil && current != nil && db.ProfilesEqual(*current, *profile) && rev == revision && !s.engine.IsPaused(t.ID) && !s.engine.IsDeleting(t.ID) && !s.engine.isSettling(t.ID)
 	}
 	if !valid() {
 		return

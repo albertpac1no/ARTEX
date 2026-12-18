@@ -1,0 +1,60 @@
+# Optional Cloudflare challenge-bypass sidecar (FlareSolverr, see docs/cloudflare.md).
+# Enable by adding this overlay to every compose command:
+#   docker compose -f docker-compose.yml -f docker-compose.cf.yml up -d
+# Without this overlay the main compose file is unchanged and cf_fetch still
+# fetches plain pages; it just has no solver to call when a challenge is met.
+# Off by default: the solver is only called when the task action policy has
+# allow_cf_bypass=true, or the global cf_bypass_enabled setting/env is set.
+#
+# The solver has no host port: only the panel reaches it, on the private
+# cf-internal bridge (http://flaresolverr:8191). The bridge is NOT internal:
+# FlareSolverr must be able to reach the target sites it loads. Never attach
+# runner-net, egress-net, capture-net or a task network to it.
+services:
+  artex:
+    environment:
+      ARTEX_CF_SOLVER_URL: ${ARTEX_CF_SOLVER_URL:-http://flaresolverr:8191}
+      ARTEX_CF_BYPASS_ENABLED: ${ARTEX_CF_BYPASS_ENABLED:-false}
+      ARTEX_CF_SOLVER_ALLOW_HOSTS: ${ARTEX_CF_SOLVER_ALLOW_HOSTS:-}
+    networks:
+      - default
+      - cf-internal
+
+  flaresolverr:
+    # Pinned tag + index digest (multi-arch). v3.4.6 is the release Cerberos
+    # pinned; later releases regressed some Cloudflare modes.
+    image: ${ARTEX_CF_SOLVER_IMAGE:-ghcr.io/flaresolverr/flaresolverr:v3.4.6@sha256:7962759d99d7e125e108e0f5e7f3cdbcd36161776d058d1d9b7153b92ef1af9e}
+    init: true
+    networks:
+      - cf-internal
+    environment:
+      LOG_LEVEL: ${ARTEX_CF_LOG_LEVEL:-info}
+      LOG_HTML: "false"
+      CAPTCHA_SOLVER: ${ARTEX_CF_CAPTCHA_SOLVER:-none}
+      TZ: UTC
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=256m
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    pids_limit: 256
+    mem_limit: 1g
+    cpus: 1.0
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8191/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 45s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    restart: unless-stopped
+
+networks:
+  cf-internal:
+    driver: bridge

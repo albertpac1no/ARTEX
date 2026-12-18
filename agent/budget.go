@@ -107,6 +107,9 @@ type BudgetLedger struct {
 	task, intent Budget
 	mu           sync.Mutex
 	spent        Spend // planner rounds + worker runs
+	usdCap       float64
+	usdSpent     float64
+	deadlineHit  bool // action-policy max scan duration elapsed
 	workerRuns   int64
 	workerSpent  Spend
 	plannerRuns  int64
@@ -116,10 +119,57 @@ type BudgetLedger struct {
 
 // NewBudgetLedger returns nil when no budget is set: callers then change nothing.
 func NewBudgetLedger(task, intent Budget) *BudgetLedger {
-	if task == NewBudget(0, 0) && intent == NewBudget(0, 0) {
+	return NewBudgetLedgerWithUSD(task, intent, 0)
+}
+
+// NewBudgetLedgerWithUSD is NewBudgetLedger plus an optional USD spend ceiling
+// (0 = unlimited). The USD dimension is fed from the priced llm_usage ledger
+// (db.TaskCostUSD) at each budget gate; when the cap is reached, dispatch and
+// planner rounds stop and the existing forced wrap-up runs.
+func NewBudgetLedgerWithUSD(task, intent Budget, usdCap float64) *BudgetLedger {
+	return NewBudgetLedgerWithLimits(task, intent, usdCap, false)
+}
+
+// NewBudgetLedgerWithLimits is NewBudgetLedgerWithUSD with force=true for
+// non-token limits (e.g. an action-policy scan duration cap): the ledger is
+// created even when no token/turn/USD budget is set.
+func NewBudgetLedgerWithLimits(task, intent Budget, usdCap float64, force bool) *BudgetLedger {
+	if !force && task == NewBudget(0, 0) && intent == NewBudget(0, 0) && usdCap <= 0 {
 		return nil
 	}
-	return &BudgetLedger{task: task, intent: intent}
+	return &BudgetLedger{task: task, intent: intent, usdCap: usdCap}
+}
+
+// SetDeadlineExceeded marks that the task's scan-duration limit (action policy
+// max_scan_duration_hours) has elapsed: dispatch and normal planning stop and
+// the forced wrap-up runs, like budget exhaustion.
+func (l *BudgetLedger) SetDeadlineExceeded(v bool) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	l.deadlineHit = v
+	l.mu.Unlock()
+}
+
+// SetUSDSpent replaces the observed USD spend (from the priced ledger).
+func (l *BudgetLedger) SetUSDSpent(usd float64) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	l.usdSpent = usd
+	l.mu.Unlock()
+}
+
+// RestoreUSDSpent adds already-recorded USD spend (seed on resume).
+func (l *BudgetLedger) RestoreUSDSpent(usd float64) {
+	if l == nil || usd <= 0 {
+		return
+	}
+	l.mu.Lock()
+	l.usdSpent += usd
+	l.mu.Unlock()
 }
 
 // RestoreSpend adds usage that was already recorded before this ledger existed.
@@ -153,6 +203,9 @@ type BudgetState struct {
 	Dispatch                bool  // a new worker may start
 	Plan                    bool  // a new normal planner round may start
 	HardExhausted           bool  // lifetime spend exceeded task budget + wrap-up reserve
+	USDSpent                float64
+	USDCap                  float64 // 0 = no USD ceiling
+	DeadlineExceeded        bool    // action-policy scan-duration cap elapsed
 }
 
 // State reports the remaining budget and whether a worker or planner round may
@@ -175,6 +228,12 @@ func (l *BudgetLedger) State() BudgetState {
 		pEst = Spend{l.plannerSpent.Tokens / l.plannerRuns, l.plannerSpent.Turns / l.plannerRuns}
 	}
 	at := (rem.Tokens != Unlimited && rem.Tokens <= m.Tokens) || (rem.Turns != Unlimited && rem.Turns <= m.Turns)
+	if l.usdCap > 0 && l.usdSpent >= l.usdCap*0.95 {
+		at = true
+	}
+	if l.deadlineHit {
+		at = true
+	}
 	dispatch := !l.wrapup && !at && rem.Tokens >= est.Tokens && rem.Turns >= est.Turns
 	avail := Budget{left(rem.Tokens, m.Tokens), left(rem.Turns, m.Turns)}
 	canPlan := dispatch && avail.Tokens >= pEst.Tokens && avail.Turns >= pEst.Turns
@@ -183,18 +242,22 @@ func (l *BudgetLedger) State() BudgetState {
 			(rem.Turns == Unlimited || (rem.Turns >= est.Turns && rem.Turns-est.Turns >= pEst.Turns))
 	}
 	hardExhausted := (l.task.Tokens != Unlimited && l.spent.Tokens >= l.task.Tokens && l.spent.Tokens-l.task.Tokens >= m.Tokens) ||
-		(l.task.Turns != Unlimited && l.spent.Turns >= l.task.Turns && l.spent.Turns-l.task.Turns >= m.Turns)
+		(l.task.Turns != Unlimited && l.spent.Turns >= l.task.Turns && l.spent.Turns-l.task.Turns >= m.Turns) ||
+		(l.usdCap > 0 && l.usdSpent >= l.usdCap) || l.deadlineHit
 	return BudgetState{
-		Task:            l.task,
-		Remaining:       rem,
-		Margin:          m,
-		Spent:           l.spent,
-		Estimate:        est,
-		PlannerEstimate: pEst,
-		AtMargin:        at,
-		Dispatch:        dispatch,
-		Plan:            canPlan,
-		HardExhausted:   hardExhausted,
+		Task:             l.task,
+		Remaining:        rem,
+		Margin:           m,
+		Spent:            l.spent,
+		Estimate:         est,
+		PlannerEstimate:  pEst,
+		AtMargin:         at,
+		Dispatch:         dispatch,
+		Plan:             canPlan,
+		HardExhausted:    hardExhausted,
+		USDSpent:         l.usdSpent,
+		USDCap:           l.usdCap,
+		DeadlineExceeded: l.deadlineHit,
 	}
 }
 
@@ -216,8 +279,15 @@ func (s BudgetState) Line() string {
 		}
 		return fmt.Sprintf("%d of %d", rem, capacity)
 	}
-	return fmt.Sprintf("[Task budget] remaining: tokens %s, turns %s (wrap-up reserve: %d tokens, %d turns)",
+	line := fmt.Sprintf("[Task budget] remaining: tokens %s, turns %s (wrap-up reserve: %d tokens, %d turns)",
 		of(s.Remaining.Tokens, s.Task.Tokens), of(s.Remaining.Turns, s.Task.Turns), s.Margin.Tokens, s.Margin.Turns)
+	if s.USDCap > 0 {
+		line += fmt.Sprintf(", usd $%.2f of $%.2f", s.USDSpent, s.USDCap)
+	}
+	if s.DeadlineExceeded {
+		line += ", scan duration limit exceeded"
+	}
+	return line
 }
 
 // IntentMeter meters one worker run against min(intent budget, task remaining

@@ -56,10 +56,13 @@ var Profiles = map[string]Profile{
 	"quiet":      {Name: "quiet", RPS: 2, Burst: 4, MaxPerHost: 1, MaxGlobal: 8, Jitter: 0.5, CacheTTL: time.Minute, MaxRetries: 3, BaseDelay: 2 * time.Second, MaxDelay: time.Minute},
 	"balanced":   {Name: "balanced", RPS: 5, Burst: 10, MaxPerHost: 2, MaxGlobal: 16, Jitter: 0.2, CacheTTL: 30 * time.Second, MaxRetries: 3, BaseDelay: time.Second, MaxDelay: 30 * time.Second},
 	"aggressive": {Name: "aggressive", RPS: 20, Burst: 40, MaxPerHost: 4, MaxGlobal: 32, Jitter: 0.1, CacheTTL: 10 * time.Second, MaxRetries: 2, BaseDelay: 500 * time.Millisecond, MaxDelay: 10 * time.Second},
+	// cf is the human-like pacing for Cloudflare-protected targets: one request
+	// at a time per host with a deliberate jitter and a generous backoff.
+	"cf": {Name: "cf", RPS: 1.5, Burst: 2, MaxPerHost: 1, MaxGlobal: 4, Jitter: 0.6, CacheTTL: 30 * time.Second, MaxRetries: 2, BaseDelay: 3 * time.Second, MaxDelay: time.Minute},
 }
 
-// ProfileByName returns the profile name names (off, quiet, balanced or
-// aggressive, any case); ok is false for any other name, "" included. A profile
+// ProfileByName returns the profile name names (off, quiet, balanced,
+// aggressive or cf, any case); ok is false for any other name, "" included. A profile
 // other than off carries ARTEX_TARGET_USER_AGENT; off stays a strict passthrough.
 func ProfileByName(name string) (p Profile, ok bool) {
 	name = strings.ToLower(strings.TrimSpace(name))

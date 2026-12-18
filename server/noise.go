@@ -19,7 +19,7 @@ func startupNoiseProfile(pg *db.DB) egress.Profile {
 		if p, valid := egress.ProfileByName(v); valid {
 			return p
 		}
-		log.Printf("[egress] stored %s=%q is not off, quiet, balanced or aggressive; using ARTEX_NOISE_PROFILE", settingNoiseProfile, v)
+		log.Printf("[egress] stored %s=%q is not off, quiet, balanced, aggressive or cf; using ARTEX_NOISE_PROFILE", settingNoiseProfile, v)
 	}
 	return egress.ProfileFromEnv()
 }

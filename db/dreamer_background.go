@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"time"
 )
 
@@ -242,7 +243,7 @@ FOR UPDATE OF t,s`, c.TaskID, c.Revision, c.Token).Scan(&id, &expID)
 		if err := scanProfile(tx.QueryRowContext(ctx, `SELECT `+profileColsKey+` FROM llm_profiles WHERE id=$1 FOR SHARE`, profileID.Int64), &current.APIKey, &current); err != nil {
 			return false, err
 		}
-		if current != *c.Model {
+		if !ProfilesEqual(current, *c.Model) {
 			return false, nil
 		}
 	}
@@ -308,4 +309,22 @@ WHERE task_id=$1 AND ($5<>'commit_unknown' OR lease_token=$4)`, c.TaskID, max(c.
 		return d.recordLateDreamerUsage(ctx, c.TaskID, max(c.InputTokens, 0), max(c.OutputTokens, 0))
 	}
 	return nil
+}
+
+// ProfilesEqual compares two profiles including their rotation key pool.
+func ProfilesEqual(a, b LLMProfile) bool {
+	ak, bk := a.APIKeys, b.APIKeys
+	a.APIKeys, b.APIKeys = nil, nil
+	if !reflect.DeepEqual(a, b) {
+		return false
+	}
+	if len(ak) != len(bk) {
+		return false
+	}
+	for i := range ak {
+		if ak[i].Label != bk[i].Label || ak[i].APIKey != bk[i].APIKey {
+			return false
+		}
+	}
+	return true
 }

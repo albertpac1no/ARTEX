@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"sync"
 	"testing"
+	"time"
 )
 
 // keepProfile restores the process profile after a test that changes it.
@@ -174,4 +175,18 @@ func srvURL(t *testing.T, raw string) *url.URL {
 		t.Fatal(err)
 	}
 	return u
+}
+
+func TestCFProfileRegistered(t *testing.T) {
+	p, ok := ProfileByName("cf")
+	if !ok || p.Name != "cf" {
+		t.Fatalf("ProfileByName(cf) = %+v %v", p, ok)
+	}
+	if p.RPS != 1.5 || p.Burst != 2 || p.MaxPerHost != 1 || p.MaxGlobal != 4 || p.Jitter != 0.6 ||
+		p.CacheTTL != 30*time.Second || p.MaxRetries != 2 || p.BaseDelay != 3*time.Second || p.MaxDelay != time.Minute {
+		t.Fatalf("cf profile = %+v", p)
+	}
+	if p, ok := ProfileByName("CF"); !ok || p.Name != "cf" {
+		t.Fatalf("case-insensitive cf = %+v %v", p, ok)
+	}
 }

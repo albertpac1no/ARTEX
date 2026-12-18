@@ -27,6 +27,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/archivestore"
+	"github.com/Autumn-27/artex/cryptogate"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/intercept"
@@ -50,13 +51,17 @@ var BuildVersion = "dev"
 // Server exposes the ARTEX backend over a JSON HTTP API for the shadcn/ui
 // frontend.
 type Server struct {
-	dreamer       *dreamerService
-	dnslogService dnslogService
-	dnslogWG      sync.WaitGroup
-	dnslogCfgFn   func() (dnslogConfigValue, error) // optional test seam; nil reads DB setting
-	m             *Manager
-	engine        *Engine
-	ctx           context.Context
+	dreamer               *dreamerService
+	dnslogService         dnslogService
+	dnslogWG              sync.WaitGroup
+	dnslogCfgFn           func() (dnslogConfigValue, error) // optional test seam; nil reads DB setting
+	originDeps            *originDiscoverDeps               // optional test seam for origin_discover; nil builds real deps
+	gateRunner            cryptogate.Runner                 // optional test seam for crypto_gate_check
+	gateFetch             cryptogate.FetchFunc              // optional test seam for crypto_gate_check
+	teardownSessionLister func() ([]string, error)          // optional test seam for cleanup_manifest verify
+	m                     *Manager
+	engine                *Engine
+	ctx                   context.Context
 
 	proxyChecks sync.Map // ids of the proxy pool entries being checked
 
@@ -172,6 +177,19 @@ type Server struct {
 	provByProfile map[int64]*provEntry
 	provCacheGen  uint64
 
+	// keyPoolMu/keyPools hold the process-wide rotation key pools (optional
+	// per-profile api_keys; Cerberos storm guard). Empty = no extra keys.
+	keyPoolMu sync.Mutex
+	keyPools  map[int64]*llmpool.KeyPool
+
+	// Cloudflare bypass solver state: per-task solve timestamps (10 solves per
+	// task, 1 per host per 5 minutes) and per-host cookie/UA jars. dataDir holds
+	// the persisted jars under dataDir/cf_jars (0600).
+	dataDir  string
+	cfMu     sync.Mutex
+	cfSolves map[string][]time.Time
+	cfJars   map[string]cfJar
+
 	// llmHealth is the process-wide circuit-breaker state for LLM failover (failover pool).
 	// It deliberately lives OUTSIDE the provider caches: rebuilding the chain
 	// (saving an unrelated profile, flipping a setting) must not erase what we
@@ -231,7 +249,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		triggerActive: map[string]int{}, triggerCfg: map[string]triggerBehavior{},
 		profChatAgents: map[int64]*agent.ChatAgent{},
 		provByProfile:  map[int64]*provEntry{},
-		taskAgents:     map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1),
+		dataDir:        dataDir, cfSolves: map[string][]time.Time{}, cfJars: map[string]cfJar{},
+		taskAgents: map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1),
 		loginLimit: newLoginLimiter(time.Now), pwdLimit: newLoginLimiter(time.Now)}
 	s.llmHealth, s.llmHealthSync = newLLMHealthRegistry(ctx, m.pg)
 	for _, o := range opts {
@@ -336,6 +355,30 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			log.Printf("[tools] seed DNSLog failed: %v", err)
 		}
 		s.seedOrchestrationTools() // seed P2 cross-task orchestration tools into the tools table (bindable per agent)
+		if err := s.seedActionPolicy(); err != nil {
+			log.Printf("[seed] action_policy tool: %v", err)
+		}
+		if err := s.seedCFFetch(); err != nil {
+			log.Printf("[seed] cf_fetch tool: %v", err)
+		}
+		if err := s.seedFindingOOB(); err != nil {
+			log.Printf("[seed] bind_oob_evidence tool: %v", err)
+		}
+		if err := s.seedFindingArtifacts(); err != nil {
+			log.Printf("[seed] attach_finding_evidence tool: %v", err)
+		}
+		if err := s.seedOriginDiscover(); err != nil {
+			log.Printf("[seed] origin_discover tool: %v", err)
+		}
+		if err := s.seedDefenseBrief(); err != nil {
+			log.Printf("[seed] defense_brief tool: %v", err)
+		}
+		if err := s.seedCryptoGateCheck(); err != nil {
+			log.Printf("[seed] crypto_gate_check tool: %v", err)
+		}
+		if err := s.seedCleanupManifest(); err != nil {
+			log.Printf("[seed] cleanup_manifest tool: %v", err)
+		}
 		if err := s.seedFindingRetester(); err != nil {
 			log.Printf("[retester] seed: %v", err)
 		}
@@ -807,6 +850,7 @@ func (s *Server) providerForProfile(id int64) (llm.Provider, agent.Config, bool)
 	if p, _ := s.m.pg.ProfileByID(id); p != nil {
 		prov = llmrec.Wrap(prov, s.m.PG(), cfg.Model, p.Name, cfg.ThinkingType, cfg.ReasoningEffort, s.m.LLMRecordEnabled).WithFormat(cfg.Format)
 		prov = bindSideProvider(prov, cfg, id, p.Name)
+		prov = s.wrapKeyPool(id, p, cfg, prov)
 	}
 	s.provCacheMu.Lock()
 	if generation != s.provCacheGen {
@@ -865,6 +909,9 @@ func (s *Server) invalidateProfileAgents() {
 	s.provCacheGen++
 	s.provByProfile = map[int64]*provEntry{}
 	s.provCacheMu.Unlock()
+	s.keyPoolMu.Lock()
+	s.keyPools = map[int64]*llmpool.KeyPool{}
+	s.keyPoolMu.Unlock()
 	s.invalidateTaskAgents()
 }
 
@@ -909,6 +956,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "DELETE /api/task-templates/{id}", perm.Authenticated, s.pgDeleteTaskTemplate)
 	s.handle(mux, "GET /api/tasks/{id}", perm.Authenticated, s.getTask)
 	s.handle(mux, "GET /api/tasks/{id}/outcome", perm.Authenticated, s.taskOutcome)
+	s.handle(mux, "GET /api/tasks/{id}/cost", perm.Authenticated, s.taskCost)
 	s.handle(mux, "GET /api/tasks/{id}/egress", perm.Authenticated, s.taskEgress)
 	s.handle(mux, "GET /api/tasks/{id}/jepa", perm.Authenticated, s.taskJepa)
 	s.handle(mux, "GET /api/jepa/status", perm.Authenticated, s.jepaStatus)
@@ -963,6 +1011,8 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/tasks/{id}/goals", perm.Authenticated, s.addGoal)                        // goal management: human-added goal (revives the task)
 	s.handle(mux, "PATCH /api/tasks/{id}/goals/{gid}", perm.Authenticated, s.editGoal)                // goal management: edit a goal (revives the task)
 	s.handle(mux, "DELETE /api/tasks/{id}/goals/{gid}", perm.Authenticated, s.deleteGoal)             // goal management: hard-delete a goal (no revival)
+	s.handle(mux, "GET /api/tasks/{id}/action-policy", perm.Authenticated, s.getActionPolicy)         // typed destructive-action/scope policy (Cerberos port)
+	s.handle(mux, "PUT /api/tasks/{id}/action-policy", perm.Authenticated, s.putActionPolicy)         // replace the typed action policy (operator, audited)
 	s.handle(mux, "GET /api/tasks/{id}/constraints", perm.Authenticated, s.listConstraints)           // constraint management: list this task's operation constraints
 	s.handle(mux, "POST /api/tasks/{id}/constraints", perm.Authenticated, s.addConstraint)            // constraint management: add a constraint (planner not notified)
 	s.handle(mux, "PATCH /api/tasks/{id}/constraints/{cid}", perm.Authenticated, s.editConstraint)    // constraint management: edit a constraint
@@ -1005,7 +1055,13 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/exploration/findings/stats", perm.Authenticated, s.findingStats)
 	s.handle(mux, "GET /api/exploration/findings/export", perm.Authenticated, s.findingsExport)
 	s.registerFindingTraffic(mux)
+	s.registerFindingArtifacts(mux)
 	s.handle(mux, "GET /api/exploration/findings/{id}", perm.Authenticated, s.getFinding)
+	s.handle(mux, "GET /api/findings/{id}/defense-brief", perm.Authenticated, s.getFindingDefenseBrief)
+	s.handle(mux, "GET /api/tasks/{id}/defense-brief", perm.Authenticated, s.getTaskDefenseBrief)
+	s.handle(mux, "GET /api/tasks/{id}/ladder", perm.Authenticated, s.getTaskLadder)
+	s.handle(mux, "PUT /api/tasks/{id}/ladder", perm.Authenticated, s.putTaskLadder)
+	s.handle(mux, "GET /api/findings/{id}/replay.sh", perm.Authenticated, s.getFindingReplayScript)
 	s.handle(mux, "GET /api/exploration/findings/{id}/lineage", perm.Authenticated, s.findingLineage)
 	s.handle(mux, "POST /api/exploration/findings/{id}/deepen", perm.Authenticated, s.deepenFinding)
 	s.handle(mux, "GET /api/exploration/findings/{id}/retests", perm.Authenticated, s.listFindingRetests)
@@ -1055,6 +1111,9 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/settings/dnslog", perm.Authenticated, s.getDNSLog)
 	s.handle(mux, "PUT /api/settings/dnslog", perm.Authenticated, s.putDNSLog)
 	s.handle(mux, "POST /api/settings/dnslog/test", perm.Authenticated, s.testDNSLog)
+	s.handle(mux, "GET /api/settings/cf", perm.Authenticated, s.getCF)
+	s.handle(mux, "PUT /api/settings/cf", perm.Authenticated, s.putCF)
+	s.handle(mux, "POST /api/settings/cf/test", perm.Authenticated, s.testCF)
 	s.handle(mux, "GET /api/settings/ssrf-verification", perm.Authenticated, s.getSSRFVerification)
 	s.handle(mux, "PUT /api/settings/ssrf-verification", perm.Authenticated, s.putSSRFVerification)
 	s.handle(mux, "GET /api/settings", perm.Authenticated, s.getSettings)
@@ -1077,6 +1136,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/settings/web-search/test", perm.Authenticated, s.testWebSearch)
 	s.handle(mux, "POST /api/settings/global-proxy/test", perm.Authenticated, s.testGlobalProxy)
 	s.handle(mux, "GET /api/report", perm.Authenticated, s.getReport)
+	s.handle(mux, "GET /api/report/reconcile", perm.Authenticated, s.getReportReconcile)
 	s.handle(mux, "GET /api/chat/mentions", perm.Authenticated, s.searchChatMentions)
 	s.handle(mux, "POST /api/chat", perm.Authenticated, s.chat)
 	s.handle(mux, "POST /api/chat/upload", perm.Authenticated, s.chatUpload) // upload method 1: files land in uploads/ under the conversation/task work dir
@@ -1170,6 +1230,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/llm/retry-policy", perm.Authenticated, s.pgGetLLMRetryPolicy)
 	s.handle(mux, "POST /api/llm/retry-policy", perm.Authenticated, s.pgSaveLLMRetryPolicy)
 	s.handle(mux, "GET /api/llm/pool", perm.Authenticated, s.pgLLMPoolStatus)
+	s.handle(mux, "GET /api/llm/cost-oracle", perm.Authenticated, s.costOracle)
 	s.handle(mux, "POST /api/llm/pool/reset", perm.Authenticated, s.pgLLMPoolReset)
 	s.handle(mux, "POST /api/llm/models", perm.Authenticated, s.pgListModels)
 
@@ -2005,6 +2066,7 @@ type createTaskReq struct {
 	SourceTaskIDs        []string `json:"source_task_ids,omitempty"` // direct, read-only inherited source tasks
 	CompanyIDs           []int64  `json:"company_ids,omitempty"`     // links the company scope and snapshots its current assets; does not copy assets or force intent generation
 	TimeoutSeconds       int      `json:"timeout_seconds"`
+	BudgetUSD            float64  `json:"budget_usd,omitempty"`        // per-task USD ceiling; 0/omitted = unlimited
 	LLMRotate            *bool    `json:"llm_rotate"`                  // distribute worker intents across the ordered profiles
 	PlanHeartbeatSeconds int      `json:"plan_heartbeat_seconds"`      // planner heartbeat interval (seconds); 0/omitted = default 600 (10min); floor = default = 600, lower values are raised to 600
 	PlanQuietMode        *bool    `json:"plan_quiet_mode,omitempty"`   // planner quiet-mode switch (#86); omitted = default on; false = edge rounds always plan
@@ -2052,6 +2114,9 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	if req.TimeoutSeconds < 0 {
 		req.TimeoutSeconds = 0
 	}
+	if req.BudgetUSD < 0 {
+		req.BudgetUSD = 0
+	}
 	if len(req.SourceTaskIDs) > db.MaxTaskSourceCount {
 		writeErr(w, 400, fmt.Sprintf("at most %d source tasks may be selected", db.MaxTaskSourceCount))
 		return
@@ -2089,7 +2154,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	t, err := s.m.CreateTaskWithOptions(req.Description, req.Goal, db.TaskCreateOptions{
 		Name: strings.TrimSpace(req.Name), CategoryID: req.CategoryID,
 		SourceTaskIDs: sourceIDs, CompanyIDs: req.CompanyIDs, LLMProfileIDs: req.LLMProfileIDs,
-		TimeoutSeconds: req.TimeoutSeconds, PlanHeartbeatSeconds: req.PlanHeartbeatSeconds, PlanQuietMode: req.PlanQuietMode,
+		TimeoutSeconds: req.TimeoutSeconds, BudgetUSD: req.BudgetUSD, PlanHeartbeatSeconds: req.PlanHeartbeatSeconds, PlanQuietMode: req.PlanQuietMode,
 		CoverageEnabled:     req.CoverageEnabled,
 		TaskMode:            req.TaskMode,
 		CoverageProfile:     req.CoverageProfile,
@@ -2863,6 +2928,9 @@ func (s *Server) getFinding(w http.ResponseWriter, r *http.Request) {
 	}
 	assets := s.resolveAssetIDs(f.AssetIDs)
 	dto := findingFromDB(f, assets)
+	if arts, err := s.m.pg.ListFindingArtifacts(f.ID); err == nil && len(arts) > 0 {
+		dto.Artifacts = arts
+	}
 	if contextTaskID := strings.TrimSpace(r.URL.Query().Get("context_task")); contextTaskID != "" {
 		contextTask := s.m.ResolveTask(contextTaskID)
 		if contextTask == nil {
@@ -2967,13 +3035,20 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(report.FindingsCSV(fs))
 	case "json":
 		assets := s.resolveFindingAssets(fs)
+		ids := make([]int64, 0, len(fs))
+		for _, f := range fs {
+			ids = append(ids, f.ID)
+		}
+		artsByFinding, _ := s.m.pg.FindingArtifactsByFindingIDs(ids)
 		out := make([]FindingDTO, 0, len(fs))
 		for _, f := range fs {
 			for i := range f.TrafficBindings {
 				f.TrafficBindings[i].Snapshot.ReqHead = ""
 				f.TrafficBindings[i].Snapshot.RespHead = ""
 			}
-			out = append(out, findingFromDB(f, assets))
+			dto := findingFromDB(f, assets)
+			dto.Artifacts = artsByFinding[f.ID]
+			out = append(out, dto)
 		}
 		setDownload("application/json; charset=utf-8", "findings-"+stamp+".json")
 		enc := json.NewEncoder(w)
@@ -4491,7 +4566,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		// Experimental: noa context compaction switch (default off); read per run, applies to runs started afterwards, no agent rebuild needed.
 		NoaCompaction *bool `json:"noa_compaction"`
 		notifySettingsPatch
-		// Target noise profile: off|quiet|balanced|aggressive; null = unchanged. Applies to the next request, no agent rebuild.
+		// Target noise profile: off|quiet|balanced|aggressive|cf; null = unchanged. Applies to the next request, no agent rebuild.
 		NoiseProfile *string `json:"noise_profile"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -4522,7 +4597,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	if req.NoiseProfile != nil {
 		var ok bool
 		if noise, ok = egress.ProfileByName(*req.NoiseProfile); !ok {
-			writeErr(w, 400, "noise_profile must be off, quiet, balanced or aggressive")
+			writeErr(w, 400, "noise_profile must be off, quiet, balanced, aggressive or cf")
 			return
 		}
 		if err := s.m.pg.SetSetting(settingNoiseProfile, noise.Name); err != nil {
@@ -5259,14 +5334,94 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	verified, err := s.verifiedFindingsForTask(taskID)
+	if err != nil {
+		log.Printf("[report] task=%s verified findings: %v", t.ID, err)
+		writeErr(w, 500, "report unavailable: the reconciliation lookup failed, retry")
+		return
+	}
+	oobEvidence := map[int64][]db.FindingOOBEvidence{}
+	artifacts := map[int64][]db.FindingArtifact{}
+	if s.m.pg != nil {
+		if oobEvidence, err = s.m.pg.FindingOOBEvidenceByNodeID(taskID); err != nil {
+			log.Printf("[report] task=%s OOB evidence: %v", t.ID, err)
+			oobEvidence = map[int64][]db.FindingOOBEvidence{}
+		}
+		if artifacts, err = s.m.pg.FindingArtifactsByNodeID(taskID); err != nil {
+			log.Printf("[report] task=%s finding artifacts: %v", t.ID, err)
+			artifacts = map[int64][]db.FindingArtifact{}
+		}
+	}
+	factNodes, _ := t.Store.ListAllByKind(db.KindFact, 1000)
+	cleanup := report.CleanupManifestFromFacts(t.ID, factNodes)
+	if q := r.URL.Query().Get("format"); q == "immunefi" {
+		funds, _ := strconv.ParseFloat(r.URL.Query().Get("funds_at_risk_usd"), 64)
+		capUSD, _ := strconv.ParseFloat(r.URL.Query().Get("cap_usd"), 64)
+		protocol := t.Description
+		if protocol == "" {
+			protocol = t.Goal
+		}
+		md := report.ImmunefiMarkdown(protocol, findings, funds, capUSD)
+		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+		w.Header().Set("Content-Disposition", "attachment; filename=\"immunefi-"+t.ID+".md\"")
+		w.WriteHeader(200)
+		_, _ = w.Write([]byte(md))
+		return
+	}
 	md := report.Markdown(report.Input{
 		Title: t.Description, Goal: t.Goal, GeneratedAt: time.Now(),
 		AssetCounts: counts, Findings: findings, Coverage: ledger,
-		Quality: quality,
+		Quality: quality, Verified: verified, OOBEvidence: oobEvidence, Artifacts: artifacts,
+		Cleanup: cleanup,
 	})
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 	w.WriteHeader(200)
 	_, _ = w.Write([]byte(md))
+}
+
+// verifiedFindingsForTask returns the task's verified standalone findings rows
+// for endgame reconciliation. A pg-less deployment has no standalone rows.
+func (s *Server) verifiedFindingsForTask(taskID int64) ([]db.VerifiedFindingRow, error) {
+	if s.m.pg == nil || taskID <= 0 {
+		return nil, nil
+	}
+	return s.m.pg.VerifiedFindingsByTask(taskID)
+}
+
+// getReportReconcile reports verified findings that the report cannot render
+// (missing node, deleted node, >report cap, triage race). Reconcile matches the
+// Markdown rule: triage-invalidating statuses are excluded from the report, and
+// a verified row excluded that way is surfaced as a gap, never dropped.
+func (s *Server) getReportReconcile(w http.ResponseWriter, r *http.Request) {
+	t := s.m.ResolveTask(r.URL.Query().Get("task"))
+	if t == nil {
+		writeErr(w, 404, "no active task")
+		return
+	}
+	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
+	findings, err := t.Store.ListAllByKind(db.KindFinding, 1000)
+	if err != nil {
+		log.Printf("[report] task=%s reconcile findings: %v", t.ID, err)
+		writeErr(w, 500, "reconciliation unavailable: could not load findings, retry")
+		return
+	}
+	quality := map[int64]db.FindingQuality{}
+	if s.m.pg != nil {
+		if quality, err = s.m.pg.FindingQualityByNodeID(taskID); err != nil {
+			log.Printf("[report] task=%s reconcile quality: %v", t.ID, err)
+			writeErr(w, 500, "reconciliation unavailable: the finding quality lookup failed, retry")
+			return
+		}
+	}
+	verified, err := s.verifiedFindingsForTask(taskID)
+	if err != nil {
+		log.Printf("[report] task=%s reconcile verified: %v", t.ID, err)
+		writeErr(w, 500, "reconciliation unavailable: the verified findings lookup failed, retry")
+		return
+	}
+	writeJSON(w, 200, report.Reconcile(report.Input{
+		Findings: findings, Quality: quality, Verified: verified,
+	}))
 }
 
 func (s *Server) getAudit(w http.ResponseWriter, r *http.Request) {

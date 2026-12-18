@@ -14,20 +14,32 @@ import (
 
 // ---------- LLM profiles ----------
 
+// ProfileKey is one rotation key of an LLM profile. APIKey is write-only
+// (never serialized back); KeyHint is the masked suffix shown in the UI.
+type ProfileKey struct {
+	Label   string `json:"label,omitempty"`
+	APIKey  string `json:"api_key,omitempty"`
+	KeyHint string `json:"key_hint,omitempty"`
+}
+
 type LLMProfile struct {
 	llmpolicy.Options
-	ID                 int64   `json:"id"`
-	Name               string  `json:"name"`
-	Format             string  `json:"format"`
-	BaseURL            string  `json:"base_url,omitempty"`
-	Proxy              string  `json:"proxy,omitempty"` // LLM outbound proxy (http/https/socks5); empty = use environment variables
-	Model              string  `json:"model"`
-	APIKey             string  `json:"-"` // never serialized to UI
-	CustomHeaders      string  `json:"-"` // encrypted at rest; never serialized to UI
-	ClearCustomHeaders bool    `json:"-"`
-	APIKeyHint         string  `json:"api_key_hint,omitempty"`
-	RatePerSecond      float64 `json:"rate_per_second"`
-	RatePerMinute      float64 `json:"rate_per_minute"`
+	ID      int64  `json:"id"`
+	Name    string `json:"name"`
+	Format  string `json:"format"`
+	BaseURL string `json:"base_url,omitempty"`
+	Proxy   string `json:"proxy,omitempty"` // LLM outbound proxy (http/https/socks5); empty = use environment variables
+	Model   string `json:"model"`
+	APIKey  string `json:"-"` // never serialized to UI
+	// APIKeys is the optional per-profile rotation key pool (Cerberos key-pool
+	// storm guard). On read APIKey is blanked and KeyHint carries the last 4
+	// chars; on save api_keys entries with api_key set replace the stored pool.
+	APIKeys            []ProfileKey `json:"api_keys,omitempty"`
+	CustomHeaders      string       `json:"-"` // encrypted at rest; never serialized to UI
+	ClearCustomHeaders bool         `json:"-"`
+	APIKeyHint         string       `json:"api_key_hint,omitempty"`
+	RatePerSecond      float64      `json:"rate_per_second"`
+	RatePerMinute      float64      `json:"rate_per_minute"`
 	// ContextWindowK is the model's context window in K tokens, used to size
 	// compaction thresholds. 0 = use a 200K default; capped at 1000 (1M).
 	ContextWindowK int `json:"context_window_k"`
@@ -98,12 +110,13 @@ type RetryOverride struct {
 // profileCols is the read column list (hint variant, no api key) shared by the
 // list query; profileColsKey is the same with api_key for the single-row loads.
 const profileRetryCols = `COALESCE(retry_connect_attempts,0),COALESCE(retry_connect_interval_ms,0),COALESCE(retry_empty_attempts,0),COALESCE(retry_empty_interval_ms,0),COALESCE(retry_stream_attempts,0),COALESCE(retry_stream_interval_ms,0)`
-const profileCols = `id,name,format,COALESCE(base_url,''),COALESCE(proxy,''),model,COALESCE(api_key_hint,''),rate_per_second,rate_per_minute,context_window_k,COALESCE(reasoning_effort,''),is_default,priority,pool_exclude,COALESCE(thinking_type,''),COALESCE(streaming,true),COALESCE(max_tokens,0),COALESCE(max_tokens_field,''),COALESCE(session_header_key,''),` + profileRetryCols + `,COALESCE(price_input_per_m,0),COALESCE(price_output_per_m,0),COALESCE(price_cache_read_per_m,0),COALESCE(price_cache_write_per_m,0),COALESCE(user_agent,''),COALESCE(custom_headers,''),COALESCE(session_header_mode,'off'),COALESCE(session_recovery_mode,'off'),COALESCE(prompt_cache_key_mode,'off'),COALESCE(extra_body,'{}')`
-const profileColsKey = `id,name,format,COALESCE(base_url,''),COALESCE(proxy,''),model,COALESCE(api_key,''),rate_per_second,rate_per_minute,context_window_k,COALESCE(reasoning_effort,''),is_default,priority,pool_exclude,COALESCE(thinking_type,''),COALESCE(streaming,true),COALESCE(max_tokens,0),COALESCE(max_tokens_field,''),COALESCE(session_header_key,''),` + profileRetryCols + `,COALESCE(price_input_per_m,0),COALESCE(price_output_per_m,0),COALESCE(price_cache_read_per_m,0),COALESCE(price_cache_write_per_m,0),COALESCE(user_agent,''),COALESCE(custom_headers,''),COALESCE(session_header_mode,'off'),COALESCE(session_recovery_mode,'off'),COALESCE(prompt_cache_key_mode,'off'),COALESCE(extra_body,'{}')`
+const profileCols = `id,name,format,COALESCE(base_url,''),COALESCE(proxy,''),model,COALESCE(api_key_hint,''),rate_per_second,rate_per_minute,context_window_k,COALESCE(reasoning_effort,''),is_default,priority,pool_exclude,COALESCE(thinking_type,''),COALESCE(streaming,true),COALESCE(max_tokens,0),COALESCE(max_tokens_field,''),COALESCE(session_header_key,''),` + profileRetryCols + `,COALESCE(price_input_per_m,0),COALESCE(price_output_per_m,0),COALESCE(price_cache_read_per_m,0),COALESCE(price_cache_write_per_m,0),COALESCE(user_agent,''),COALESCE(custom_headers,''),COALESCE(session_header_mode,'off'),COALESCE(session_recovery_mode,'off'),COALESCE(prompt_cache_key_mode,'off'),COALESCE(extra_body,'{}'),COALESCE(api_keys,'')`
+const profileColsKey = `id,name,format,COALESCE(base_url,''),COALESCE(proxy,''),model,COALESCE(api_key,''),rate_per_second,rate_per_minute,context_window_k,COALESCE(reasoning_effort,''),is_default,priority,pool_exclude,COALESCE(thinking_type,''),COALESCE(streaming,true),COALESCE(max_tokens,0),COALESCE(max_tokens_field,''),COALESCE(session_header_key,''),` + profileRetryCols + `,COALESCE(price_input_per_m,0),COALESCE(price_output_per_m,0),COALESCE(price_cache_read_per_m,0),COALESCE(price_cache_write_per_m,0),COALESCE(user_agent,''),COALESCE(custom_headers,''),COALESCE(session_header_mode,'off'),COALESCE(session_recovery_mode,'off'),COALESCE(prompt_cache_key_mode,'off'),COALESCE(extra_body,'{}'),COALESCE(api_keys,'')`
 
 // scanProfile reads one row in the profileCols / profileColsKey column order. The
 // 7th column lands in APIKeyHint or APIKey depending on which list the caller used.
 func scanProfile(sc interface{ Scan(...any) error }, into *string, p *LLMProfile) error {
+	var keysRaw string
 	err := sc.Scan(&p.ID, &p.Name, &p.Format, &p.BaseURL, &p.Proxy, &p.Model, into,
 		&p.RatePerSecond, &p.RatePerMinute, &p.ContextWindowK, &p.ReasoningEffort, &p.IsDefault, &p.Priority, &p.PoolExclude, &p.ThinkingType, &p.Streaming,
 		&p.MaxTokens, &p.MaxTokensField, &p.SessionHeaderKey,
@@ -111,9 +124,27 @@ func scanProfile(sc interface{ Scan(...any) error }, into *string, p *LLMProfile
 		&p.Retry.Empty.Attempts, &p.Retry.Empty.IntervalMS,
 		&p.Retry.Stream.Attempts, &p.Retry.Stream.IntervalMS,
 		&p.PriceInputPerM, &p.PriceOutputPerM, &p.PriceCacheReadPerM, &p.PriceCacheWritePerM,
-		&p.UserAgent, &p.CustomHeaders, &p.SessionHeaderMode, &p.SessionRecoveryMode, &p.PromptCacheKeyMode, &p.ExtraBody)
+		&p.UserAgent, &p.CustomHeaders, &p.SessionHeaderMode, &p.SessionRecoveryMode, &p.PromptCacheKeyMode, &p.ExtraBody, &keysRaw)
 	if err != nil {
 		return err
+	}
+	if keysRaw != "" {
+		if raw, kerr := openSecret(colLLMKeys, keysRaw); kerr == nil && raw != "" {
+			var pool []ProfileKey
+			if json.Unmarshal([]byte(raw), &pool) == nil {
+				for i := range pool {
+					if len(pool[i].APIKey) >= 4 {
+						pool[i].KeyHint = "…" + pool[i].APIKey[len(pool[i].APIKey)-4:]
+					}
+					if into == &p.APIKey {
+						// Full keys are only exposed on the internal key-load path.
+					} else {
+						pool[i].APIKey = ""
+					}
+				}
+				p.APIKeys = pool
+			}
+		}
 	}
 	if p.Proxy, err = openSecret(colLLMProxy, p.Proxy); err != nil || into != &p.APIKey {
 		return err
@@ -264,6 +295,26 @@ VALUES ($1,$2,NULLIF($3,''),NULLIF($4,''),$5,NULLIF($6,''),NULLIF($7,''),$8,$9,$
 // saveProfilePrices writes the cost-ledger columns (kept out of the three main
 // statements so the pricing surface stays one small, auditable write).
 func (d *DB) saveProfilePrices(id int64, p *LLMProfile) (sql.Result, error) {
+	if len(p.APIKeys) > 0 {
+		clean := make([]ProfileKey, 0, len(p.APIKeys))
+		for _, k := range p.APIKeys {
+			k.APIKey = strings.TrimSpace(k.APIKey)
+			if k.APIKey == "" {
+				continue // masked/empty entries never overwrite the stored pool
+			}
+			clean = append(clean, ProfileKey{Label: k.Label, APIKey: k.APIKey})
+		}
+		if len(clean) > 0 {
+			raw, _ := json.Marshal(clean)
+			sealed, err := sealSecret(colLLMKeys, string(raw))
+			if err != nil {
+				return nil, err
+			}
+			if _, err := d.Exec(`UPDATE llm_profiles SET api_keys=$1 WHERE id=$2`, sealed, id); err != nil {
+				return nil, err
+			}
+		}
+	}
 	return d.Exec(`UPDATE llm_profiles SET price_input_per_m=($1),price_output_per_m=($2),price_cache_read_per_m=($3),price_cache_write_per_m=($4) WHERE id=$5`,
 		p.PriceInputPerM, p.PriceOutputPerM, p.PriceCacheReadPerM, p.PriceCacheWritePerM, id)
 }

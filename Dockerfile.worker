@@ -145,6 +145,11 @@ RUN chmod 0755 /usr/local/bin/ffuf
 COPY wordlists/ /opt/wordlists/
 RUN chmod -R a+rX /opt/wordlists
 
+# cf-curl: Cloudflare-solver-aware curl shim (port of Cerberos cf-curl.sh).
+# Off by default; honours CF_USER_AGENT/CF_COOKIE_JAR/ARTEX_CF_SOLVER_URL.
+COPY scripts/cf-curl.sh /usr/local/bin/cf-curl
+RUN chmod 0755 /usr/local/bin/cf-curl
+
 # Panel's default skill dir, so ${SKILL_DIR} paths resolve for Bash run here.
 COPY skills/ /app/skills/
 RUN chmod -R a+rX /app/skills

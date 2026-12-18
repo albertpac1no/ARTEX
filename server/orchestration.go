@@ -44,6 +44,14 @@ func (s *Server) hostTools(ctx context.Context) ([]actool.CoreTool, map[string][
 	tools := append(s.m.HostTools(), s.orchestrationTools()...)
 	tools = append(tools, s.dnslogTool())
 	tools = append(tools, s.findingRetestTools()...)
+	tools = append(tools, s.actionPolicyTool())
+	tools = append(tools, s.cfFetchTool())
+	tools = append(tools, s.toolBindOOBEvidence())
+	tools = append(tools, s.toolAttachFindingEvidence())
+	tools = append(tools, s.toolOriginDiscover())
+	tools = append(tools, s.toolDefenseBrief())
+	tools = append(tools, s.toolCryptoGateCheck())
+	tools = append(tools, s.toolCleanupManifest())
 	tools = append(tools, s.platformTools()...) // platform operation tools (create/edit skills/tools/MCP, for Auto)
 	if agent.SandboxContextMissing(ctx) {
 		return tools, nil

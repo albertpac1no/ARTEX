@@ -37,7 +37,7 @@ func renderNoiseProfile(p egress.Profile) string {
 	}
 	// nmap and masscan count packets, not requests; the profile's RPS is used as a
 	// deliberately conservative packet cap.
-	timing := map[string]string{"quiet": "-T2", "balanced": "-T3", "aggressive": "-T4"}[p.Name]
+	timing := map[string]string{"quiet": "-T2", "balanced": "-T3", "aggressive": "-T4", "cf": "-T2"}[p.Name]
 	if timing == "" {
 		timing = "-T3"
 	}

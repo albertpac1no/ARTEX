@@ -4,10 +4,18 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"os"
+	"strconv"
+	"strings"
+	"time"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/llmrec"
 )
+
+// policyNow is the clock used for action-policy duration limits (overridable in tests).
+var policyNow = time.Now
 
 // Hierarchical run budgets (agent/budget.go), off unless an ARTEX_*_BUDGET_* env
 // var is set. Every helper here is a no-op when budgetFor returns nil.
@@ -18,7 +26,10 @@ func (e *Engine) budgetFor(taskID string) (*agent.BudgetLedger, error) {
 	if v, ok := e.budgets.Load(taskID); ok {
 		return v.(*agent.BudgetLedger), nil
 	}
-	created := agent.NewBudgetLedger(agent.BudgetsFromEnv())
+	taskBudget, intentBudget := agent.BudgetsFromEnv()
+	usdCap := e.usdCapForTask(taskID)
+	pol := e.actionPolicyForTask(taskID)
+	created := agent.NewBudgetLedgerWithLimits(taskBudget, intentBudget, usdCap, pol.MaxScanDurationHours > 0 || pol.MaxScanCostUSD > 0)
 	if err := e.seedBudget(taskID, created); err != nil {
 		// Leave the cache empty so a later successful read can restore the total.
 		log.Printf("[budget] task %s: %v", taskID, err)
@@ -43,18 +54,112 @@ func (e *Engine) seedBudget(taskID string, ledger *agent.BudgetLedger) error {
 	if err != nil {
 		return fmt.Errorf("cannot restore spend from llm_usage: %w", err)
 	}
-	if tokens == 0 && turns == 0 {
-		return nil
+	cost, cerr := e.m.pg.TaskCostUSD(taskID)
+	if cerr != nil {
+		return fmt.Errorf("cannot restore usd spend from llm_usage: %w", cerr)
 	}
-	ledger.RestoreSpend(agent.Spend{Tokens: tokens, Turns: turns})
-	log.Printf("[budget] task %s restored %d tokens / %d turns from llm_usage", taskID, tokens, turns)
+	if tokens > 0 || turns > 0 {
+		ledger.RestoreSpend(agent.Spend{Tokens: tokens, Turns: turns})
+		log.Printf("[budget] task %s restored %d tokens / %d turns from llm_usage", taskID, tokens, turns)
+	}
+	if cost.USD > 0 {
+		ledger.SetUSDSpent(cost.USD)
+		log.Printf("[budget] task %s restored $%.4f usd spend from llm_usage", taskID, cost.USD)
+	}
 	return nil
+}
+
+// actionPolicyForTask loads the task's typed action policy (zero policy when
+// unset or on any error).
+func (e *Engine) actionPolicyForTask(taskID string) db.ActionPolicy {
+	if e == nil || e.m == nil || e.m.pg == nil || taskID == "" {
+		return db.ActionPolicy{}
+	}
+	n, err := strconv.ParseInt(taskID, 10, 64)
+	if err != nil || n <= 0 {
+		return db.ActionPolicy{}
+	}
+	p, err := e.m.pg.GetActionPolicyByTask(n)
+	if err != nil {
+		log.Printf("[budget] task %s action policy: %v", taskID, err)
+		return db.ActionPolicy{}
+	}
+	return p
+}
+
+// usdCapForTask resolves the per-task USD ceiling: the smallest positive of
+// the task's budget_usd, the action policy's max_scan_cost_usd and
+// ARTEX_TASK_BUDGET_USD (0 = unlimited, the default).
+func (e *Engine) usdCapForTask(taskID string) float64 {
+	capUSD := 0.0
+	take := func(v float64) {
+		if v > 0 && (capUSD == 0 || v < capUSD) {
+			capUSD = v
+		}
+	}
+	if e != nil && e.m != nil {
+		if t, ok := e.m.Task(taskID); ok && t != nil {
+			take(t.BudgetUSD)
+		}
+	}
+	take(e.actionPolicyForTask(taskID).MaxScanCostUSD)
+	if v := strings.TrimSpace(os.Getenv("ARTEX_TASK_BUDGET_USD")); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil && f > 0 {
+			take(f)
+		}
+	}
+	return capUSD
+}
+
+// policyDeadlineExceeded reports whether the action policy's
+// max_scan_duration_hours has elapsed since the task first ran (falling back
+// to its creation time). The task's own timeout_seconds deadline is handled by
+// the timeout coordinator separately.
+func (e *Engine) policyDeadlineExceeded(taskID string) bool {
+	pol := e.actionPolicyForTask(taskID)
+	if pol.MaxScanDurationHours <= 0 || e == nil || e.m == nil {
+		return false
+	}
+	t, ok := e.m.Task(taskID)
+	if !ok || t == nil {
+		return false
+	}
+	start := t.FirstRunAt
+	if start <= 0 {
+		start = t.CreatedAt
+	}
+	if start <= 0 {
+		return false
+	}
+	deadline := time.Unix(start, 0).Add(time.Duration(pol.MaxScanDurationHours) * time.Hour)
+	return policyNow().After(deadline)
+}
+
+// refreshUSDBudget updates the ledger's USD spend from the priced llm_usage
+// ledger before a budget decision. Errors are logged and keep the old value.
+func (e *Engine) refreshUSDBudget(taskID string, l *agent.BudgetLedger) {
+	if l == nil || e == nil || e.m == nil || e.m.pg == nil {
+		return
+	}
+	cost, err := e.m.pg.TaskCostUSD(taskID)
+	if err != nil {
+		log.Printf("[budget] task %s usd refresh: %v", taskID, err)
+		return
+	}
+	l.SetUSDSpent(cost.USD)
 }
 
 // budgetStop is the enforcement point of a planner round: it logs the remaining
 // budget and, once no planner+worker cycle can be afforded any more, starts the
 // forced wrap-up (exactly once: the settle sequence with the budget words) and
 // returns the ledger used for the decision and whether the round must stop.
+func (e *Engine) refreshPolicyDeadline(taskID string, l *agent.BudgetLedger) {
+	if l == nil || e == nil {
+		return
+	}
+	l.SetDeadlineExceeded(e.policyDeadlineExceeded(taskID))
+}
+
 func (e *Engine) budgetStop(ctx context.Context, t *Task) (*agent.BudgetLedger, bool) {
 	l, err := e.budgetFor(t.ID)
 	if err != nil {
@@ -63,14 +168,20 @@ func (e *Engine) budgetStop(ctx context.Context, t *Task) (*agent.BudgetLedger, 
 	if l == nil {
 		return nil, false
 	}
+	e.refreshUSDBudget(t.ID, l)
+	e.refreshPolicyDeadline(t.ID, l)
 	st := l.State()
 	log.Printf("[budget] task %s planner round: %s", t.ID, st.Line())
 	if st.Plan {
 		return l, false
 	}
 	if l.BeginWrapup() {
-		log.Printf("[budget] task %s cannot afford another planner+worker cycle (planner estimate %d tokens / %d turns, worker estimate %d tokens / %d turns), forced wrap-up",
-			t.ID, st.PlannerEstimate.Tokens, st.PlannerEstimate.Turns, st.Estimate.Tokens, st.Estimate.Turns)
+		if st.DeadlineExceeded {
+			log.Printf("[budget] task %s exceeded action-policy max_scan_duration_hours, forced wrap-up", t.ID)
+		} else {
+			log.Printf("[budget] task %s cannot afford another planner+worker cycle (planner estimate %d tokens / %d turns, worker estimate %d tokens / %d turns), forced wrap-up",
+				t.ID, st.PlannerEstimate.Tokens, st.PlannerEstimate.Turns, st.Estimate.Tokens, st.Estimate.Turns)
+		}
 		e.settleTask(ctx, t, true)
 	}
 	return l, true
@@ -92,7 +203,12 @@ func budgetRoundCtx(ctx context.Context, l *agent.BudgetLedger, wrapup bool) con
 // remaining task budget is below one worker's cost estimate, or the wrap-up started.
 func (e *Engine) budgetBlocksClaim(taskID string) bool {
 	l, err := e.budgetFor(taskID)
-	return err != nil || (l != nil && !l.State().Dispatch)
+	if err != nil {
+		return true
+	}
+	e.refreshUSDBudget(taskID, l)
+	e.refreshPolicyDeadline(taskID, l)
+	return l != nil && !l.State().Dispatch
 }
 
 // checkPlanBudget distinguishes an exhausted budget from a failed restore.
@@ -101,6 +217,8 @@ func (e *Engine) checkPlanBudget(taskID string) error {
 	if err != nil {
 		return err
 	}
+	e.refreshUSDBudget(taskID, l)
+	e.refreshPolicyDeadline(taskID, l)
 	if l != nil && !l.State().Plan {
 		return fmt.Errorf("task %s run budget is exhausted", taskID)
 	}

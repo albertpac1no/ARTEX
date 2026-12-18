@@ -1,0 +1,14 @@
+Cerberos CVE playbook registry and doctrine knowledge base
+
+Files: knowledge/data/cve-playbooks.json, knowledge/data/kb.json
+Source: https://github.com/KeygraphHQ/shannon (Cerberos)
+  - apps/worker/src/cerberos/recon/cve-playbooks.ts
+  - apps/worker/kb/entries/*.json
+Copyright (C) 2025 Keygraph, Inc.
+
+Licensed under the GNU Affero General Public License version 3 (AGPL-3.0-or-later),
+the same license as the ARTEX repository. The playbook data is stored as JSON
+(keys converted to snake_case; no logic changed); the KB entries are stored
+as-is mapped onto the knowledge Entry schema (id/name/category/tags/description/references).
+
+License: https://www.gnu.org/licenses/agpl-3.0.txt

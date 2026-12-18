@@ -328,8 +328,10 @@ COPY --from=build /out/artex /app/artex
 # to artex — docker stop only signals PID 1; without forwarding, artex never receives it,
 # cannot shut down gracefully, and is hard-killed by SIGKILL after 10 seconds.
 COPY start.sh /app/start.sh
+# cf-curl: Cloudflare-solver-aware curl shim (port of Cerberos cf-curl.sh).
+COPY scripts/cf-curl.sh /usr/local/bin/cf-curl
 RUN chmod 0711 /app \
-    && chmod +x /app/artex /app/start.sh \
+    && chmod +x /app/artex /app/start.sh /usr/local/bin/cf-curl \
     && mkdir -p -m 0700 /app/keys \
     && chmod 0711 /root
 # No setuid or setgid programs (su, passwd, mount, bbot's chrome_sandbox, ...): an

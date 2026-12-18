@@ -1153,7 +1153,7 @@ export interface Settings {
   noise_profile?: NoiseProfileName;
 }
 
-export type NoiseProfileName = "off" | "quiet" | "balanced" | "aggressive";
+export type NoiseProfileName = "off" | "quiet" | "balanced" | "aggressive" | "cf";
 
 // GET /api/settings/noise: the current profile and its per-host counters (current minute, no reset).
 export interface NoiseStatus {

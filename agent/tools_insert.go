@@ -788,6 +788,9 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// knowledge_lookup: cite a stable ATT&CK/WSTG/CWE id when reporting a
 		// finding or a fact, or look up a test while executing an intent.
 		t.knowledgeLookup(),
+		// cve_playbook_lookup: deterministic product/version -> CVE playbook hints
+		// (embedded registry; a version match is a lead, not a finding).
+		t.cvePlaybookLookup(),
 		// lease_status: check live per-host mutation leases before hitting lease conflicts.
 		t.leaseStatus(),
 		t.waitForLease(),

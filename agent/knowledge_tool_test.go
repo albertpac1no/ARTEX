@@ -88,3 +88,37 @@ func TestKnowledgeLookupToolIsReadOnly(t *testing.T) {
 		t.Fatal("tool is not read-only")
 	}
 }
+
+func TestCVEPlaybookLookupRun(t *testing.T) {
+	res, err := cvePlaybookLookupRun(t.Context(), json.RawMessage(`{"product":"php-fpm","version":"8.2.30"}`))
+	if err != nil || res.IsError {
+		t.Fatalf("run: %v %s", err, res.Flatten())
+	}
+	out := res.Flatten()
+	for _, want := range []string{"php2shell-rawkey", "php2shell-session", "benign_probes", "A version match is a lead"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output missing %q: %s", want, out)
+		}
+	}
+	res, err = cvePlaybookLookupRun(t.Context(), json.RawMessage(`{"cve":"CVE-2021-44228"}`))
+	if err != nil || res.IsError || !strings.Contains(res.Flatten(), "log4shell") {
+		t.Fatalf("cve lookup: %v %s", err, res.Flatten())
+	}
+	res, err = cvePlaybookLookupRun(t.Context(), json.RawMessage(`{"query":"react2shell"}`))
+	if err != nil || res.IsError || !strings.Contains(res.Flatten(), "react2shell") {
+		t.Fatalf("query lookup: %v %s", err, res.Flatten())
+	}
+	for _, in := range []string{`{"product":"php"}`, `{}`, `{`} {
+		res, err := cvePlaybookLookupRun(t.Context(), json.RawMessage(in))
+		if err != nil || !res.IsError {
+			t.Fatalf("input %s: want tool error, got %v %s", in, err, res.Flatten())
+		}
+	}
+}
+
+func TestCVEPlaybookLookupToolIsReadOnly(t *testing.T) {
+	tool := (&ToolSet{}).cvePlaybookLookup()
+	if tool.Name() != "cve_playbook_lookup" || !tool.IsReadOnly(nil) {
+		t.Fatalf("tool %q readOnly=%v", tool.Name(), tool.IsReadOnly(nil))
+	}
+}

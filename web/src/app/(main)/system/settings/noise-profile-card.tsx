@@ -34,6 +34,13 @@ const profiles: { value: NoiseProfileName; label: string; limits: string }[] = [
     ),
   },
   {
+    value: "cf",
+    label: t("Cloudflare (human-like)"),
+    limits: t(
+      "1.5 req/s per host (burst 2), 1 in flight per host, 4 overall, jitter up to 250 ms, identical GETs of a task cached 30 s, up to 2 retries on 429/503 with 3 s+ backoff.",
+    ),
+  },
+  {
     value: "aggressive",
     label: t("Aggressive"),
     limits: t(
