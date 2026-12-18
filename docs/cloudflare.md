@@ -15,8 +15,10 @@ default**: without the overlay and without enabling bypass nothing changes.
 
    This starts `flaresolverr` (`ghcr.io/flaresolverr/flaresolverr:v3.4.6`
    pinned by index digest, no host port, only the private `cf-internal`
-   bridge, read-only rootfs, `cap_drop: ALL`, `no-new-privileges`, 1 GB /
-   256 pids) and gives the `artex` service
+   bridge, noexec `/tmp` tmpfs, `cap_drop: ALL`, `no-new-privileges`, 1 GB /
+   256 pids; the rootfs stays writable because FlareSolverr patches its
+   bundled chromedriver in place and caches the UA under `/app/.local`) and
+   gives the `artex` service
    `ARTEX_CF_SOLVER_URL=http://flaresolverr:8191`.
    The `cf-internal` bridge is **not** `internal:` because the solver must
    reach target sites; never attach `runner-net`, `egress-net`, `capture-net`
