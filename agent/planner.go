@@ -713,6 +713,13 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	// Deterministic passive vulnerability leads from recorded traffic on declared scope hosts.
 	passiveBlock, passiveShown := p.passiveSignalsBlock(taskID, env)
 	situational += passiveBlock
+	// Deterministic escalation ladder: only fires when the task opted in or
+	// ARTEX_ESCALATION_LADDER is set; overrides LLM suggestions for stalled goals.
+	situational += p.escalationLadderBlock(ctx, ts, emit)
+	// Scout gating: skip recon intents once the task's asset graph already has
+	// enough hosts (explicit skip_recon_when_assets_known / scout_required_for
+	// constraints, or ARTEX_SCOUT_GATING heuristic).
+	situational += p.scoutGatingBlock(ctx, taskID, ts, as)
 	// The main run directory <workDir>/tasks/<taskID>/main; create it first.
 	taskDir := ensureRunDir(p.workDir, taskID, 0)
 	ctx = intercept.WithReviewContext(ctx, taskDir, intercept.ReviewBackground{})
