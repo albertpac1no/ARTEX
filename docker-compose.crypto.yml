@@ -1,0 +1,83 @@
+# Optional crypto-tools MCP sidecar overlay (see docs/crypto-tools.md).
+# Enable with:
+#   docker compose -f docker-compose.yml -f docker-compose.crypto.yml up -d
+# Then register once: POST /api/mcp {"name":"crypto-tools","transport":"http",
+#   "url":"http://crypto-tools:8791/mcp","enabled":true}
+# No host port; task workspaces are mounted read-only at /workspace.
+services:
+  artex:
+    environment:
+      ARTEX_CRYPTO_MCP_URL: ${ARTEX_CRYPTO_MCP_URL:-http://crypto-tools:8791/mcp}
+    networks:
+      - default
+      - crypto-internal
+
+  crypto-tools:
+    build:
+      context: .
+      dockerfile: Dockerfile.crypto-mcp
+    image: ${ARTEX_CRYPTO_MCP_IMAGE:-artex-crypto-mcp:local}
+    init: true
+    networks:
+      - crypto-internal
+      - default
+    environment:
+      CRYPTO_MCP_ROOT: /workspace
+      CRYPTO_MCP_PORT: "8791"
+      CRYPTO_MCP_MAX_CONC: ${ARTEX_CRYPTO_MCP_MAX_CONC:-4}
+      CRYPTO_MCP_TIMEOUT: ${ARTEX_CRYPTO_MCP_TIMEOUT:-120}
+    volumes:
+      - ./data/tasks:/workspace:ro
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=256m
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    pids_limit: 256
+    mem_limit: 2g
+    cpus: 2.0
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8791/health',timeout=3)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    restart: unless-stopped
+
+  # Optional signing sidecar for the shadow/mainnet arm. Opt in with
+  #   --profile signer; key via CHIMERA_SIGNER_PRIVATE_KEY or a key file.
+  # Default per-tx value cap is 0 wei (zero-value proofs only).
+  chimera-signer:
+    profiles: ["signer"]
+    build:
+      context: .
+      dockerfile: Dockerfile.crypto-signer
+    image: ${ARTEX_CRYPTO_SIGNER_IMAGE:-artex-crypto-signer:local}
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+      - /run/chimera-signer:rw,nosuid,nodev,size=4m,uid=65532,gid=65532
+    environment:
+      CHIMERA_SIGNER_SOCKET: /run/chimera-signer/signer.sock
+      CHIMERA_SIGNER_PRIVATE_KEY: ${CHIMERA_SIGNER_PRIVATE_KEY:-}
+      CHIMERA_SIGNER_MAX_VALUE_WEI: ${CHIMERA_SIGNER_MAX_VALUE_WEI:-0}
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    pids_limit: 64
+    mem_limit: 256m
+    cpus: 0.5
+    restart: "no"
+
+networks:
+  crypto-internal:
+    driver: bridge

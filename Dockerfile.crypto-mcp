@@ -1,0 +1,29 @@
+# crypto-tools MCP sidecar (Cerberos port, Phase 3 Stage B).
+# Stdlib Python + pinned analysis binaries. Built only by
+# docker-compose.crypto.yml (optional overlay); never part of the main image.
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 CRYPTO_MCP_ROOT=/workspace CRYPTO_MCP_PORT=8791
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl git jq \
+ && rm -rf /var/lib/apt/lists/*
+# Pinned Python and Go-based analyzers (best-effort: missing binaries report
+# installed=false in tool output instead of failing the sidecar).
+RUN pip install --no-cache-dir "slither-analyzer==0.10.4"
+ARG FOUNDRY_VERSION=v0.3.0
+RUN curl -fsSL "https://github.com/foundry-rs/foundry/releases/download/${FOUNDRY_VERSION}/foundry_${FOUNDRY_VERSION}_linux_amd64.tar.gz" \
+    | tar -xz -C /usr/local/bin forge cast anvil 2>/dev/null || true
+ARG GITLEAKS_VERSION=8.18.4
+RUN curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
+    | tar -xz -C /usr/local/bin gitleaks 2>/dev/null || true
+ARG TRUFFLEHOG_VERSION=3.78.1
+RUN curl -fsSL "https://github.com/trufflesecurity/trufflehog/releases/download/v${TRUFFLEHOG_VERSION}/trufflehog_${TRUFFLEHOG_VERSION}_linux_amd64.tar.gz" \
+    | tar -xz -C /usr/local/bin trufflehog 2>/dev/null || true
+
+WORKDIR /app
+COPY tools/crypto-mcp/server.py /app/server.py
+RUN useradd --system --no-create-home --uid 65532 crypto \
+ && mkdir -p /workspace && chown 65532:65532 /workspace
+USER 65532:65532
+EXPOSE 8791
+ENTRYPOINT ["python3", "/app/server.py"]

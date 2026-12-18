@@ -1,0 +1,24 @@
+# chimera-signer sidecar (Cerberos port, Phase 3 Stage D).
+# Holds the mainnet-arm signing key on a tmpfs and signs via pinned `cast`.
+# Optional overlay only: docker compose -f docker-compose.crypto.yml --profile signer up -d
+# The key is injected at runtime (CHIMERA_SIGNER_KEY_FILE or _PRIVATE_KEY); it is
+# never baked into the image and never exposed to the worker.
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
+    CHIMERA_SIGNER_SOCKET=/run/chimera-signer/signer.sock \
+    CHIMERA_SIGNER_MAX_VALUE_WEI=0
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl \
+ && rm -rf /var/lib/apt/lists/*
+ARG FOUNDRY_VERSION=v0.3.0
+RUN curl -fsSL "https://github.com/foundry-rs/foundry/releases/download/${FOUNDRY_VERSION}/foundry_${FOUNDRY_VERSION}_linux_amd64.tar.gz" \
+    | tar -xz -C /usr/local/bin cast 2>/dev/null || true
+
+WORKDIR /app
+COPY tools/crypto-signer/server.py /app/server.py
+RUN useradd --system --no-create-home --uid 65532 signer \
+ && mkdir -p /run/chimera-signer && chown 65532:65532 /run/chimera-signer
+USER 65532:65532
+VOLUME ["/run/chimera-signer"]
+ENTRYPOINT ["python3", "/app/server.py"]
