@@ -32,7 +32,11 @@ services:
       LOG_HTML: "false"
       CAPTCHA_SOLVER: ${ARTEX_CF_CAPTCHA_SOLVER:-none}
       TZ: UTC
-    read_only: true
+    # FlareSolverr patches its bundled chromedriver in place under /app and
+    # writes /app/.local on first browser start, so the root filesystem has to
+    # stay writable (a read-only rootfs fails with EROFS on /app/.local and
+    # /app/chromedriver). /tmp stays a noexec tmpfs; cap_drop/no-new-privileges
+    # remain in force.
     tmpfs:
       - /tmp:rw,noexec,nosuid,size=256m
     cap_drop:
