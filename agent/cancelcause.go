@@ -31,6 +31,8 @@ var (
 		"The user paused the task via the task control API (POST /api/tasks/{id}/control, action=pause). This Planner/Worker run was actively cancelled; running intents return to frontier(open) and are re-claimed and executed from scratch after the task resumes")
 	AbortPausedByOrchestrator = cause("paused_by_orchestrator", "The orchestrating agent paused the task",
 		"The orchestrating agent called the pause_task tool to pause this task. This Planner/Worker run was actively cancelled; running intents return to frontier(open) and are executed again after resuming")
+	AbortRoETimeWindow = cause("roe_time_window", "Outside the authorized RoE time window",
+		"The task's action policy restricts target-facing work to authorized time windows and the current time is outside them (or inside a blackout). The task was auto-paused; running intents return to frontier(open) and resume automatically at the next allowed time")
 	AbortSandboxUnavailable = cause("sandbox_unavailable", "The sandbox runner is unavailable",
 		"The required sandbox runner or Docker backend is unavailable. The task was paused without local execution fallback; running intents return to frontier(open) and can run again after the operator resumes the task")
 	AbortTaskDeleted = cause("task_deleted", "The task was deleted",

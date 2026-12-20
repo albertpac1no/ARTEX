@@ -5,8 +5,158 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"sort"
 	"strings"
+	"time"
 )
+
+// TimeWindow is one absolute, half-open [Start, End) RoE window. Both bounds
+// must be RFC3339 timestamps with an explicit offset (Z qualifies).
+type TimeWindow struct {
+	Start string `json:"start"`
+	End   string `json:"end"`
+}
+
+const (
+	maxActionWindows    = 100
+	maxActionWindowSpan = 366 * 24 * time.Hour
+)
+
+// ParsedWindow is a normalized UTC view of a TimeWindow.
+type ParsedWindow struct {
+	Start time.Time
+	End   time.Time
+}
+
+// parseTimeWindow validates one window: explicit offset, parseable RFC3339,
+// start < end, and bounded span.
+func parseTimeWindow(w TimeWindow) (ParsedWindow, error) {
+	s, err := time.Parse(time.RFC3339, strings.TrimSpace(w.Start))
+	if err != nil {
+		return ParsedWindow{}, fmt.Errorf("window start %q must be RFC3339 with an explicit timezone offset", w.Start)
+	}
+	e, err := time.Parse(time.RFC3339, strings.TrimSpace(w.End))
+	if err != nil {
+		return ParsedWindow{}, fmt.Errorf("window end %q must be RFC3339 with an explicit timezone offset", w.End)
+	}
+	if !s.Before(e) {
+		return ParsedWindow{}, fmt.Errorf("window start %s must be before end %s", w.Start, w.End)
+	}
+	if e.Sub(s) > maxActionWindowSpan {
+		return ParsedWindow{}, fmt.Errorf("window span exceeds 366 days")
+	}
+	return ParsedWindow{Start: s.UTC(), End: e.UTC()}, nil
+}
+
+func parseTimeWindows(list []TimeWindow, field string) ([]ParsedWindow, error) {
+	if len(list) > maxActionWindows {
+		return nil, fmt.Errorf("%s may contain at most %d entries", field, maxActionWindows)
+	}
+	out := make([]ParsedWindow, 0, len(list))
+	for i, w := range list {
+		pw, err := parseTimeWindow(w)
+		if err != nil {
+			return nil, fmt.Errorf("%s[%d]: %w", field, i, err)
+		}
+		out = append(out, pw)
+	}
+	return out, nil
+}
+
+func inWindows(t time.Time, windows []ParsedWindow) bool {
+	for _, w := range windows {
+		if !t.Before(w.Start) && t.Before(w.End) {
+			return true
+		}
+	}
+	return false
+}
+
+// WindowState is the evaluated current state of a policy at one instant.
+type WindowState struct {
+	Allowed       bool       `json:"allowed"`
+	Reason        string     `json:"reason"`
+	NextAllowedAt *time.Time `json:"next_allowed_at"`
+	CheckedAt     time.Time  `json:"checked_at"`
+}
+
+// EvaluateWindows evaluates the policy's time windows at now (converted to UTC).
+// Blackout wins over authorized; an empty authorized list means unrestricted;
+// an empty blackout list means no blackout. next_allowed_at is the earliest
+// future instant that is inside an authorized window and outside any blackout,
+// or nil when none exists.
+func EvaluateWindows(authorized, blackout []TimeWindow, now time.Time) (allowed bool, reason string, next *time.Time, err error) {
+	auth, err := parseTimeWindows(authorized, "authorized_windows")
+	if err != nil {
+		return false, "invalid_policy", nil, err
+	}
+	black, err := parseTimeWindows(blackout, "blackout_windows")
+	if err != nil {
+		return false, "invalid_policy", nil, err
+	}
+	t := now.UTC()
+	allowedAt := func(u time.Time) (bool, string) {
+		if inWindows(u, black) {
+			return false, "blackout"
+		}
+		if len(auth) > 0 && !inWindows(u, auth) {
+			return false, "outside_window"
+		}
+		return true, "authorized"
+	}
+	if ok, r := allowedAt(t); ok {
+		return true, r, nil, nil
+	}
+	// The allowed set changes only at window boundaries; inspect every boundary
+	// strictly after now plus now itself.
+	candidates := []time.Time{}
+	for _, w := range auth {
+		if w.Start.After(t) {
+			candidates = append(candidates, w.Start)
+		}
+		if w.End.After(t) {
+			candidates = append(candidates, w.End)
+		}
+	}
+	for _, w := range black {
+		if w.Start.After(t) {
+			candidates = append(candidates, w.Start)
+		}
+		if w.End.After(t) {
+			candidates = append(candidates, w.End)
+		}
+	}
+	sort.Slice(candidates, func(i, j int) bool { return candidates[i].Before(candidates[j]) })
+	for _, c := range candidates {
+		if !c.After(t) {
+			continue
+		}
+		if ok, _ := allowedAt(c); ok {
+			cc := c
+			return false, allowedAtReason(t, black, auth), &cc, nil
+		}
+	}
+	return false, allowedAtReason(t, black, auth), nil, nil
+}
+
+func allowedAtReason(t time.Time, black, auth []ParsedWindow) string {
+	if inWindows(t, black) {
+		return "blackout"
+	}
+	if len(auth) > 0 && !inWindows(t, auth) {
+		return "outside_window"
+	}
+	return "authorized"
+}
+
+// WindowStateAt evaluates the policy at now.
+func (p ActionPolicy) WindowStateAt(now time.Time) (WindowState, error) {
+	ok, reason, next, err := EvaluateWindows(p.AuthorizedWindows, p.BlackoutWindows, now)
+	if err != nil {
+		return WindowState{Allowed: false, Reason: "invalid_policy", CheckedAt: now.UTC()}, err
+	}
+	return WindowState{Allowed: ok, Reason: reason, NextAllowedAt: next, CheckedAt: now.UTC()}, nil
+}
 
 // ActionPolicy is the typed destructive-action / scope policy of one task,
 // ported from Cerberos's ScopeManifest fields. A zero value means no typed
@@ -15,23 +165,25 @@ import (
 // and the constraint prompt block; the scan duration/USD caps are enforced by
 // the budget gate.
 type ActionPolicy struct {
-	AllowCredentialSpray        bool    `json:"allow_credential_spray,omitempty"`
-	MaxCredsSprayedPerHour      int     `json:"max_creds_sprayed_per_hour,omitempty"`
-	AllowFoothold               bool    `json:"allow_foothold,omitempty"`
-	AllowLateralMovement        bool    `json:"allow_lateral_movement,omitempty"`
-	AllowOnChainBroadcast       bool    `json:"allow_onchain_broadcast,omitempty"`
-	MaxTxValueUSD               float64 `json:"max_tx_value_usd,omitempty"`
-	CustomerAuthorizationSigned bool    `json:"customer_authorization_signed,omitempty"`
-	ForbidDeleteOperations      bool    `json:"forbid_delete_operations,omitempty"`
-	ForbidMassPIIReads          bool    `json:"forbid_mass_pii_reads,omitempty"`
-	MaxScanDurationHours        int     `json:"max_scan_duration_hours,omitempty"`
-	MaxScanCostUSD              float64 `json:"max_scan_cost_usd,omitempty"`
-	OneLiveAccountMax           int     `json:"one_live_account_max,omitempty"`
-	AvoidPaidOrders             bool    `json:"avoid_paid_orders,omitempty"`
-	C2Host                      string  `json:"c2_host,omitempty"`
-	C2Ports                     []int   `json:"c2_ports,omitempty"`
-	AllowOriginProbe            bool    `json:"allow_origin_probe,omitempty"`
-	AllowCFBypass               bool    `json:"allow_cf_bypass,omitempty"`
+	AllowCredentialSpray        bool         `json:"allow_credential_spray,omitempty"`
+	MaxCredsSprayedPerHour      int          `json:"max_creds_sprayed_per_hour,omitempty"`
+	AllowFoothold               bool         `json:"allow_foothold,omitempty"`
+	AllowLateralMovement        bool         `json:"allow_lateral_movement,omitempty"`
+	AllowOnChainBroadcast       bool         `json:"allow_onchain_broadcast,omitempty"`
+	MaxTxValueUSD               float64      `json:"max_tx_value_usd,omitempty"`
+	CustomerAuthorizationSigned bool         `json:"customer_authorization_signed,omitempty"`
+	ForbidDeleteOperations      bool         `json:"forbid_delete_operations,omitempty"`
+	ForbidMassPIIReads          bool         `json:"forbid_mass_pii_reads,omitempty"`
+	MaxScanDurationHours        int          `json:"max_scan_duration_hours,omitempty"`
+	MaxScanCostUSD              float64      `json:"max_scan_cost_usd,omitempty"`
+	OneLiveAccountMax           int          `json:"one_live_account_max,omitempty"`
+	AvoidPaidOrders             bool         `json:"avoid_paid_orders,omitempty"`
+	C2Host                      string       `json:"c2_host,omitempty"`
+	C2Ports                     []int        `json:"c2_ports,omitempty"`
+	AllowOriginProbe            bool         `json:"allow_origin_probe,omitempty"`
+	AllowCFBypass               bool         `json:"allow_cf_bypass,omitempty"`
+	AuthorizedWindows           []TimeWindow `json:"authorized_windows,omitempty"`
+	BlackoutWindows             []TimeWindow `json:"blackout_windows,omitempty"`
 }
 
 // IsZero reports whether the policy carries no restriction/flag at all.
@@ -76,6 +228,12 @@ func (p ActionPolicy) Validate() error {
 		if port < 1 || port > 65535 {
 			return fmt.Errorf("c2_ports must be between 1 and 65535")
 		}
+	}
+	if _, err := parseTimeWindows(p.AuthorizedWindows, "authorized_windows"); err != nil {
+		return err
+	}
+	if _, err := parseTimeWindows(p.BlackoutWindows, "blackout_windows"); err != nil {
+		return err
 	}
 	return nil
 }
@@ -140,7 +298,24 @@ func (p ActionPolicy) Summary() string {
 	if p.AllowCFBypass {
 		add("- Cloudflare challenge solving allowed for in-scope URLs (cf_fetch).")
 	}
+	if len(p.AuthorizedWindows) > 0 {
+		add("- Authorized execution windows (half-open [start,end), timezone offsets as written): %s. Outside these windows target-facing work is refused and the task is auto-paused.", formatWindows(p.AuthorizedWindows))
+	}
+	if len(p.BlackoutWindows) > 0 {
+		add("- Blackout windows (half-open [start,end); blackout always wins over authorized): %s.", formatWindows(p.BlackoutWindows))
+	}
+	if len(p.AuthorizedWindows) > 0 || len(p.BlackoutWindows) > 0 {
+		add("- RoE time-window enforcement is server-side: target-facing tool calls outside the window return window_closed with the next allowed time; internal graph/fact reads remain available.")
+	}
 	return strings.Join(lines, "\n")
+}
+
+func formatWindows(list []TimeWindow) string {
+	parts := make([]string, 0, len(list))
+	for _, w := range list {
+		parts = append(parts, "["+w.Start+" → "+w.End+")")
+	}
+	return strings.Join(parts, ", ")
 }
 
 // GetActionPolicy returns the task's policy, or the zero policy when unset.

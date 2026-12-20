@@ -48,6 +48,8 @@ type Task struct {
 	CreatedAt    int64  `json:"created_at"`
 	CompletedAt  int64  `json:"completed_at,omitempty"` // unix seconds when a terminal state was reached; 0 = not finished
 	Paused       bool   `json:"paused"`
+	PauseCause   string `json:"pause_cause,omitempty"`
+	AutoResumeAt int64  `json:"auto_resume_at,omitempty"`
 	Queued       bool   `json:"queued"` // parked by the concurrency cap, waiting for a free slot to auto-start; true = not started yet
 	// QueuedAt is an internal Unix-nanosecond ordering key. It is deliberately
 	// finer than CreatedAt so several tasks enqueued in the same second retain
@@ -120,6 +122,8 @@ type taskLifecycleState struct {
 	PinnedAt       int64
 	Status         string
 	Paused         bool
+	PauseCause     string
+	AutoResumeAt   int64
 	Queued         bool
 	QueuedAt       int64
 	QueueMode      string
@@ -148,6 +152,8 @@ func (t *Task) lifecycleSnapshotLocked() taskLifecycleState {
 		PinnedAt:       t.PinnedAt,
 		Status:         t.Status,
 		Paused:         t.Paused,
+		PauseCause:     t.PauseCause,
+		AutoResumeAt:   t.AutoResumeAt,
 		Queued:         t.Queued,
 		QueuedAt:       t.QueuedAt,
 		QueueMode:      t.QueueMode,
@@ -173,6 +179,8 @@ func (t *Task) updateLifecycle(update func(*taskLifecycleState)) {
 	t.PinnedAt = state.PinnedAt
 	t.Status = state.Status
 	t.Paused = state.Paused
+	t.PauseCause = state.PauseCause
+	t.AutoResumeAt = state.AutoResumeAt
 	t.Queued = state.Queued
 	t.QueuedAt = state.QueuedAt
 	t.QueueMode = state.QueueMode
@@ -1239,7 +1247,7 @@ func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Inter
 		Name:       pt.Name,
 		CategoryID: cloneInt64Ptr(pt.CategoryID), CategoryName: pt.CategoryName,
 		PinnedAt:    unixOrZero(pt.PinnedAt),
-		Description: pt.Description, Goal: pt.Goal, CreatedAt: pt.CreatedAt.Unix(), Paused: pt.Paused, Queued: pt.Queued,
+		Description: pt.Description, Goal: pt.Goal, CreatedAt: pt.CreatedAt.Unix(), Paused: pt.Paused, PauseCause: pt.PauseCause, AutoResumeAt: unixOrZero(pt.AutoResumeAt), Queued: pt.Queued,
 		QueuedAt: unixNanoOrZero(pt.QueuedAt), QueueMode: pt.QueueMode,
 		CompletedAt: unixOrZero(pt.CompletedAt), Status: pt.Status, ParentRef: pt.ParentRef,
 		LLMProfileID:  pt.LLMProfileID,
@@ -1650,6 +1658,8 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 	        ELSE NULL
 	    END,
 	    paused=false,
+	    pause_cause='',
+	    auto_resume_at=NULL,
 	    queued=$3,
 	    queued_at=CASE
 	        WHEN NOT $3 THEN NULL
@@ -1694,6 +1704,8 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 		t.updateLifecycle(func(state *taskLifecycleState) {
 			state.Status = status
 			state.Paused = false
+			state.PauseCause = ""
+			state.AutoResumeAt = 0
 			state.Queued = queued
 			state.QueueMode = committedMode
 			state.QueuedAt = 0
@@ -1733,10 +1745,10 @@ func (m *Manager) ApplyTaskPause(id string) error {
 	}
 	var mode string
 	err = m.pg.QueryRow(`UPDATE tasks
-		SET paused=true, queued=false, queued_at=NULL, paused_at=now()
+		SET paused=true, pause_cause=$2, auto_resume_at=NULL, queued=false, queued_at=NULL, paused_at=now()
 		WHERE id=$1 AND deleted_at IS NULL AND paused=false
 		  AND status NOT IN ('done','failed','timeout')
-		RETURNING COALESCE(queue_mode,'')`, n).Scan(&mode)
+		RETURNING COALESCE(queue_mode,'')`, n, pgdb.PauseCauseUser).Scan(&mode)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("task %s is unavailable for pause", id)
 	}
@@ -1747,6 +1759,8 @@ func (m *Manager) ApplyTaskPause(id string) error {
 	if t := m.tasks[id]; t != nil {
 		t.updateLifecycle(func(state *taskLifecycleState) {
 			state.Paused = true
+			state.PauseCause = pgdb.PauseCauseUser
+			state.AutoResumeAt = 0
 			state.Queued = false
 			state.QueuedAt = 0
 			state.QueueMode = mode
@@ -1754,6 +1768,35 @@ func (m *Manager) ApplyTaskPause(id string) error {
 	}
 	m.mu.Unlock()
 	return nil
+}
+
+// ApplyTaskWindowPause persists the RoE time-window auto-pause and mirrors it
+// onto the live task handle. It only marks a task that was not already paused,
+// so an operator pause is never converted into an auto-resumable one.
+func (m *Manager) ApplyTaskWindowPause(id string, autoResumeAt *time.Time) (bool, error) {
+	m.taskStateMu.Lock()
+	defer m.taskStateMu.Unlock()
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		return false, err
+	}
+	ok, err := m.pg.MarkTaskWindowPaused(n, autoResumeAt)
+	if err != nil || !ok {
+		return ok, err
+	}
+	au := unixOrZero(autoResumeAt)
+	m.mu.Lock()
+	if t := m.tasks[id]; t != nil {
+		t.updateLifecycle(func(state *taskLifecycleState) {
+			state.Paused = true
+			state.PauseCause = pgdb.PauseCauseRoETimeWindow
+			state.AutoResumeAt = au
+			state.Queued = false
+			state.QueuedAt = 0
+		})
+	}
+	m.mu.Unlock()
+	return true, nil
 }
 
 // EnqueueTask persists the concurrency hold and syncs the in-memory handle.

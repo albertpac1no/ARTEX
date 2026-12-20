@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strconv"
+	"time"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
@@ -24,7 +26,19 @@ func (s *Server) getActionPolicy(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, p)
+	body, _ := json.Marshal(p)
+	var out map[string]any
+	_ = json.Unmarshal(body, &out)
+	// Phase 5: the evaluated time-window state at the time of the request.
+	out["window_state"] = map[string]any{"allowed": true, "reason": "unrestricted"}
+	if len(p.AuthorizedWindows) > 0 || len(p.BlackoutWindows) > 0 {
+		if st, err := p.WindowStateAt(time.Now()); err == nil {
+			out["window_state"] = st
+		} else {
+			out["window_state"] = map[string]any{"allowed": false, "reason": "invalid_policy"}
+		}
+	}
+	writeJSON(w, 200, out)
 }
 
 // putActionPolicy serves PUT /api/tasks/{id}/action-policy. Unknown fields are
@@ -60,6 +74,11 @@ func (s *Server) putActionPolicy(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	if id, err := strconv.ParseInt(t.ID, 10, 64); err == nil {
+		_ = s.m.pg.InsertTaskScheduleEvent(id, "policy_updated", "operator", nil, map[string]any{
+			"authorized_windows": len(p.AuthorizedWindows), "blackout_windows": len(p.BlackoutWindows)})
+	}
+	go s.reconcileRoEWindows() // a window that just closed pauses the task now
 	raw, _ := json.Marshal(p)
 	_, _ = t.Store.AppendActivity(db.Activity{Worker: "system", Kind: "action_policy", Tool: "action_policy", Summary: "action policy updated by operator", Metadata: raw})
 	writeJSON(w, 200, p)

@@ -153,6 +153,14 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 		t.localPauseIncomplete = false
 		go s.reconcileConcurrency()
 	case "resume":
+		// Phase 5: an operator resume outside the task's RoE time window is
+		// refused (409 outside_authorized_window). The scheduler resumes
+		// window-paused tasks itself when the window opens.
+		if pauseCause == nil || !errors.Is(pauseCause, agent.AbortRoETimeWindow) {
+			if err := s.manualResumeAllowed(t); err != nil {
+				return out, err
+			}
+		}
 		// Admission lifts the pause through Engine.Resume, or keeps it as the
 		// queue barrier until the task is dequeued. Then the operator's resume
 		// also clears the planner recovery state.
