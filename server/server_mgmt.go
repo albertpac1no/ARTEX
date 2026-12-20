@@ -1169,6 +1169,12 @@ type skillFileNode struct {
 	License       string   `json:"license,omitempty"`
 	Compatibility string   `json:"compatibility,omitempty"`
 	MCPs          []string `json:"mcps,omitempty"`
+	GateAgents    []string `json:"gate_agents,omitempty"`
+	Role          string   `json:"role,omitempty"`
+	Roles         []string `json:"roles,omitempty"`
+	Phase         string   `json:"phase,omitempty"`
+	Risk          string   `json:"risk,omitempty"`
+	Source        string   `json:"source,omitempty"`
 	Files         []string `json:"files"`
 	// Usage ledger (db/skill_usage.go). Calls is 0 and LastUsed nil for a skill that
 	// was never invoked — the ledger only has rows for skills agents actually loaded.
@@ -1194,6 +1200,7 @@ func (s *Server) fsListSkills(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, safeFSErr(err))
 		return
 	}
+	gateMeta := loadSkillGateMetaMap(s.skillDir, allReg)
 	// Usage is best-effort decoration: a ledger read failure leaves the counts at
 	// zero rather than failing the skill list itself.
 	statBySkill := map[string]db.SkillStat{}
@@ -1221,6 +1228,12 @@ func (s *Server) fsListSkills(w http.ResponseWriter, r *http.Request) {
 			node.License = meta.License
 			node.Compatibility = meta.Compatibility
 			node.MCPs = meta.MCPs
+		}
+		if gm, ok := gateMeta[dirName]; ok {
+			node.GateAgents, node.Role, node.Roles, node.Phase, node.Risk, node.Source = gm.Agents, gm.Role, gm.Roles, firstNonEmpty(gm.Phase, strings.Join(gm.Phases, ",")), gm.Risk, gm.Source
+			if node.License == "" {
+				node.License = gm.License
+			}
 		}
 		node.Files, _ = walkSkillFiles(filepath.Join(s.skillDir, dirName))
 		if node.Files == nil {
@@ -3271,4 +3284,18 @@ func templateFields(t *template.Template) []string {
 		walk(t.Tree.Root)
 	}
 	return out
+}
+
+// fsSearchSkills returns metadata-only summaries of skills matching q.
+// Optional role= and agent= filter by role gate; instructions are never returned.
+func (s *Server) fsSearchSkills(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query().Get("q")
+	if q == "" {
+		q = r.URL.Query().Get("query")
+	}
+	role := r.URL.Query().Get("role")
+	agentKey := r.URL.Query().Get("agent")
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	res := s.skillSummariesForAPI(q, role, agentKey, limit)
+	writeJSON(w, 200, map[string]any{"results": res, "count": len(res)})
 }

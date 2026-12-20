@@ -167,6 +167,7 @@ CREATE TABLE IF NOT EXISTS explorations (
 -- planner wakes and processes a round. Drives the ≥R cold-node debounce (measured in
 -- this exploration's own rounds, not global node ids or wall-clock).
 ALTER TABLE explorations ADD COLUMN IF NOT EXISTS round_no BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE explorations ADD COLUMN IF NOT EXISTS plan_revision BIGINT NOT NULL DEFAULT 0;
 DROP TRIGGER IF EXISTS trg_exp_upd ON explorations;
 CREATE TRIGGER trg_exp_upd BEFORE UPDATE ON explorations
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
@@ -197,6 +198,7 @@ CREATE TABLE IF NOT EXISTS exploration_nodes (
     )
 );
 ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS blocked_reason TEXT;
+ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS blocked_code TEXT NOT NULL DEFAULT '';
 -- Intent soft delete: when state='deleted', delete_reason records the user-provided deletion reason.
 ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS delete_reason TEXT;
 -- cold-digest (§2.3/§5.3): content_version bumps on any change that could alter a
@@ -264,7 +266,7 @@ CREATE TABLE IF NOT EXISTS exploration_edges (
     created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (exploration_id, src_id, rel, dst_id),
     CONSTRAINT ck_edge_noself CHECK (src_id <> dst_id),
-    CONSTRAINT ck_edge_rel CHECK (rel IN ('spawns','derived_from','yields','proves','covers'))
+    CONSTRAINT ck_edge_rel CHECK (rel IN ('spawns','derived_from','yields','proves','covers','requires'))
 );
 CREATE INDEX IF NOT EXISTS idx_expedges_src ON exploration_edges(src_id, rel);
 CREATE INDEX IF NOT EXISTS idx_expedges_dst ON exploration_edges(dst_id, rel);
@@ -280,7 +282,7 @@ BEGIN
     IF cname IS NOT NULL THEN
         EXECUTE 'ALTER TABLE exploration_edges DROP CONSTRAINT '||quote_ident(cname);
         ALTER TABLE exploration_edges ADD CONSTRAINT ck_edge_rel
-            CHECK (rel IN ('spawns','derived_from','yields','proves','covers'));
+            CHECK (rel IN ('spawns','derived_from','yields','proves','covers','requires'));
     END IF;
 END $$;
 
@@ -549,6 +551,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     status         TEXT NOT NULL DEFAULT 'created'
                      CHECK (status IN ('created','running','paused','done','failed','timeout')),
     paused         BOOLEAN NOT NULL DEFAULT false,
+    pause_cause    TEXT NOT NULL DEFAULT '',
+    auto_resume_at TIMESTAMPTZ,
     queued         BOOLEAN NOT NULL DEFAULT false,
     queued_at      TIMESTAMPTZ,
     queue_mode     TEXT NOT NULL DEFAULT '',
@@ -601,6 +605,10 @@ ALTER TABLE tasks ADD COLUMN IF NOT EXISTS queue_mode TEXT NOT NULL DEFAULT '';
 -- admission out of the paused state deadline_at is shifted forward by the paused
 -- interval (now() - paused_at) so pause time does not consume the timeout (#1).
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS paused_at TIMESTAMPTZ;
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS pause_cause TEXT NOT NULL DEFAULT '';
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS auto_resume_at TIMESTAMPTZ;
+CREATE INDEX IF NOT EXISTS idx_tasks_auto_resume ON tasks(auto_resume_at)
+    WHERE paused AND pause_cause = 'roe_time_window' AND auto_resume_at IS NOT NULL;
 -- Optional task name; backfills old databases. Empty string=unnamed; the frontend falls back to the description.
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS name TEXT NOT NULL DEFAULT '';
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS category_id BIGINT REFERENCES task_categories(id) ON DELETE SET NULL;
@@ -866,7 +874,7 @@ CREATE TABLE IF NOT EXISTS agents (
     trigger_max_parallel INTEGER NOT NULL DEFAULT 5,
     created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
-    CONSTRAINT agents_role_ck CHECK (role IN ('goals','main','planner','worker','assistant'))
+    CONSTRAINT agents_role_ck CHECK (role IN ('goals','main','planner','worker','assistant','verifier'))
 );
 -- Column-add migration (already released; old databases get the columns; new databases already have them in CREATE.
 -- The migration carries no CHECK: existing rows stay safe + backend write whitelist is the fallback).
@@ -1000,7 +1008,9 @@ CREATE TABLE IF NOT EXISTS skill_usage (
     args_len       INTEGER NOT NULL DEFAULT 0,
     -- false = the model named a skill that does not exist (a miss). These rows are kept too: they reflect
     -- a "wanted but missing" gap and inform which skills to add.
-    found          BOOLEAN NOT NULL DEFAULT true
+    found          BOOLEAN NOT NULL DEFAULT true,
+    allowed        BOOLEAN NOT NULL DEFAULT true,
+    denied_reason  TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_skill_usage_skill ON skill_usage(skill, ts DESC);
 CREATE INDEX IF NOT EXISTS idx_skill_usage_task  ON skill_usage(task_id);
@@ -1360,6 +1370,97 @@ CREATE TABLE IF NOT EXISTS finding_traffic_bindings (
 );
 CREATE INDEX IF NOT EXISTS idx_finding_traffic_order ON finding_traffic_bindings(finding_id, position, id);
 CREATE INDEX IF NOT EXISTS idx_finding_traffic_snapshot ON finding_traffic_bindings(snapshot_id);
+
+CREATE TABLE IF NOT EXISTS finding_assessments (
+    id                    BIGSERIAL PRIMARY KEY,
+    task_id               BIGINT,
+    finding_id            BIGINT NOT NULL REFERENCES findings(id) ON DELETE CASCADE,
+    evidence_version      BIGINT NOT NULL DEFAULT 0,
+    assessment_version    INTEGER NOT NULL DEFAULT 1,
+    outcome               TEXT NOT NULL CHECK (outcome IN ('confirmed','refuted','inconclusive','blocked')),
+    seven_questions       JSONB NOT NULL DEFAULT '{}'::jsonb,
+    counterevidence       TEXT NOT NULL DEFAULT '',
+    confidence            INTEGER NOT NULL DEFAULT 0 CHECK (confidence BETWEEN 0 AND 100),
+    confidence_rationale  TEXT NOT NULL DEFAULT '',
+    cvss_vector           TEXT NOT NULL DEFAULT '',
+    cvss_score            DOUBLE PRECISION NOT NULL DEFAULT 0,
+    severity_recommended  TEXT NOT NULL DEFAULT '',
+    positive_traffic_ids  JSONB NOT NULL DEFAULT '[]'::jsonb,
+    negative_traffic_ids  JSONB NOT NULL DEFAULT '[]'::jsonb,
+    success_pattern       TEXT NOT NULL DEFAULT '',
+    negative_pattern      TEXT NOT NULL DEFAULT '',
+    residual_uncertainty  TEXT NOT NULL DEFAULT '',
+    verifier_agent        TEXT NOT NULL DEFAULT 'verifier',
+    created_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (finding_id, evidence_version, assessment_version)
+);
+CREATE INDEX IF NOT EXISTS idx_finding_assessments_finding ON finding_assessments(finding_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_finding_assessments_task ON finding_assessments(task_id, id DESC);
+
+CREATE TABLE IF NOT EXISTS finding_verification_jobs (
+    id              BIGSERIAL PRIMARY KEY,
+    task_id         BIGINT,
+    finding_id      BIGINT NOT NULL REFERENCES findings(id) ON DELETE CASCADE,
+    evidence_version BIGINT NOT NULL DEFAULT 0,
+    status          TEXT NOT NULL DEFAULT 'pending'
+                    CHECK (status IN ('pending','running','done','failed','cancelled')),
+    reason          TEXT NOT NULL DEFAULT '',
+    attempt         INTEGER NOT NULL DEFAULT 0,
+    error           TEXT NOT NULL DEFAULT '',
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    completed_at    TIMESTAMPTZ,
+    UNIQUE (finding_id, evidence_version)
+);
+CREATE INDEX IF NOT EXISTS idx_finding_verif_jobs_status ON finding_verification_jobs(status, id) WHERE status IN ('pending','running');
+
+CREATE TABLE IF NOT EXISTS finding_report_requests (
+    id              BIGSERIAL PRIMARY KEY,
+    task_id         BIGINT,
+    finding_id      BIGINT NOT NULL REFERENCES findings(id) ON DELETE CASCADE,
+    evidence_version BIGINT NOT NULL DEFAULT 0,
+    assessment_id   BIGINT REFERENCES finding_assessments(id) ON DELETE SET NULL,
+    status          TEXT NOT NULL DEFAULT 'pending'
+                    CHECK (status IN ('pending','triggered','done','failed')),
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (finding_id, evidence_version)
+);
+CREATE INDEX IF NOT EXISTS idx_finding_report_requests_status ON finding_report_requests(status, id);
+
+CREATE TABLE IF NOT EXISTS task_schedule_events (
+    id          BIGSERIAL PRIMARY KEY,
+    task_id     BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    event       TEXT NOT NULL CHECK (event IN ('auto_paused','auto_resumed','resume_refused','manual_resume_refused','policy_updated')),
+    reason      TEXT NOT NULL DEFAULT '',
+    resume_at   TIMESTAMPTZ,
+    details     JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_task_schedule_events_task ON task_schedule_events(task_id, id DESC);
+
+CREATE TABLE IF NOT EXISTS prompt_injection_events (
+    id            BIGSERIAL PRIMARY KEY,
+    task_id       BIGINT,
+    exploration_id BIGINT,
+    intent_id     BIGINT,
+    session_id    TEXT NOT NULL DEFAULT '',
+    activity_id   BIGINT,
+    tool          TEXT NOT NULL DEFAULT '',
+    tool_use_id   TEXT NOT NULL DEFAULT '',
+    source_kind   TEXT NOT NULL DEFAULT 'tool_result' CHECK (source_kind IN ('tool_result','derived_field')),
+    source_ref    TEXT NOT NULL DEFAULT '',
+    risk          TEXT NOT NULL DEFAULT 'low' CHECK (risk IN ('low','medium','high')),
+    categories    JSONB NOT NULL DEFAULT '[]'::jsonb,
+    matches       JSONB NOT NULL DEFAULT '[]'::jsonb,
+    match_count   INTEGER NOT NULL DEFAULT 0,
+    action        TEXT NOT NULL DEFAULT 'tagged' CHECK (action IN ('tagged','neutralized','both')),
+    raw_sha256    TEXT NOT NULL DEFAULT '',
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_prompt_injection_events_task ON prompt_injection_events(task_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_prompt_injection_events_risk ON prompt_injection_events(risk, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_prompt_injection_events_exploration ON prompt_injection_events(exploration_id, id DESC);
 
 -- =====================================================================
 -- M. Backend log persistence

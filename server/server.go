@@ -429,6 +429,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	go s.discoverEmptyMCPsOnStartup()
 	m.SetTerminalHook(s.releaseFinishedTaskSandbox)
 	s.restoreTaskRuntimes()
+	installInjectionSink(s.m.pg) // Phase 5: prompt-injection detections → audit table
+	go s.reconcileRoEWindows()   // Phase 5: re-evaluate RoE time windows once on startup
 	s.startStaleSandboxReap()
 	go s.reconcileConcurrency()
 	s.startTaskArchiveWorker()
@@ -1007,16 +1009,19 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/tasks/{id}/scope", perm.Authenticated, s.taskScopeList)
 	s.handle(mux, "POST /api/tasks/{id}/scope", perm.Authenticated, s.taskScopeAdd)
 	s.handle(mux, "DELETE /api/tasks/{id}/scope/{sid}", perm.Authenticated, s.taskScopeDelete)
-	s.handle(mux, "GET /api/tasks/{id}/goals", perm.Authenticated, s.listGoals)                       // goal management: list all goals of this task
-	s.handle(mux, "POST /api/tasks/{id}/goals", perm.Authenticated, s.addGoal)                        // goal management: human-added goal (revives the task)
-	s.handle(mux, "PATCH /api/tasks/{id}/goals/{gid}", perm.Authenticated, s.editGoal)                // goal management: edit a goal (revives the task)
-	s.handle(mux, "DELETE /api/tasks/{id}/goals/{gid}", perm.Authenticated, s.deleteGoal)             // goal management: hard-delete a goal (no revival)
-	s.handle(mux, "GET /api/tasks/{id}/action-policy", perm.Authenticated, s.getActionPolicy)         // typed destructive-action/scope policy (Cerberos port)
-	s.handle(mux, "PUT /api/tasks/{id}/action-policy", perm.Authenticated, s.putActionPolicy)         // replace the typed action policy (operator, audited)
-	s.handle(mux, "GET /api/tasks/{id}/constraints", perm.Authenticated, s.listConstraints)           // constraint management: list this task's operation constraints
-	s.handle(mux, "POST /api/tasks/{id}/constraints", perm.Authenticated, s.addConstraint)            // constraint management: add a constraint (planner not notified)
-	s.handle(mux, "PATCH /api/tasks/{id}/constraints/{cid}", perm.Authenticated, s.editConstraint)    // constraint management: edit a constraint
-	s.handle(mux, "DELETE /api/tasks/{id}/constraints/{cid}", perm.Authenticated, s.deleteConstraint) // constraint management: delete a constraint
+	s.handle(mux, "GET /api/tasks/{id}/goals", perm.Authenticated, s.listGoals)               // goal management: list all goals of this task
+	s.handle(mux, "POST /api/tasks/{id}/goals", perm.Authenticated, s.addGoal)                // goal management: human-added goal (revives the task)
+	s.handle(mux, "PATCH /api/tasks/{id}/goals/{gid}", perm.Authenticated, s.editGoal)        // goal management: edit a goal (revives the task)
+	s.handle(mux, "DELETE /api/tasks/{id}/goals/{gid}", perm.Authenticated, s.deleteGoal)     // goal management: hard-delete a goal (no revival)
+	s.handle(mux, "GET /api/tasks/{id}/action-policy", perm.Authenticated, s.getActionPolicy) // typed destructive-action/scope policy (Cerberos port)
+	s.handle(mux, "PUT /api/tasks/{id}/action-policy", perm.Authenticated, s.putActionPolicy) // replace the typed action policy (operator, audited)
+	s.handle(mux, "GET /api/tasks/{id}/schedule-events", perm.Authenticated, s.getTaskScheduleEvents)
+	s.handle(mux, "POST /api/tasks/{id}/facts/{fact_id}/revoke", perm.Authenticated, s.revokeFact)      // plan-DAG fact revocation (Phase 5)
+	s.handle(mux, "GET /api/tasks/{id}/injection-events", perm.Authenticated, s.getTaskInjectionEvents) // prompt-injection audit trail (Phase 5) // RoE time-window audit trail (Phase 5)
+	s.handle(mux, "GET /api/tasks/{id}/constraints", perm.Authenticated, s.listConstraints)             // constraint management: list this task's operation constraints
+	s.handle(mux, "POST /api/tasks/{id}/constraints", perm.Authenticated, s.addConstraint)              // constraint management: add a constraint (planner not notified)
+	s.handle(mux, "PATCH /api/tasks/{id}/constraints/{cid}", perm.Authenticated, s.editConstraint)      // constraint management: edit a constraint
+	s.handle(mux, "DELETE /api/tasks/{id}/constraints/{cid}", perm.Authenticated, s.deleteConstraint)   // constraint management: delete a constraint
 	s.handle(mux, "POST /api/tasks/{id}/control", perm.Authenticated, s.control)
 	s.handle(mux, "POST /api/tasks/{id}/retarget", perm.Authenticated, s.retargetTaskHandler)
 	s.handle(mux, "POST /api/tasks/{id}/extend", perm.Authenticated, s.extendTaskHandler)
@@ -1062,6 +1067,8 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/tasks/{id}/ladder", perm.Authenticated, s.getTaskLadder)
 	s.handle(mux, "PUT /api/tasks/{id}/ladder", perm.Authenticated, s.putTaskLadder)
 	s.handle(mux, "GET /api/findings/{id}/replay.sh", perm.Authenticated, s.getFindingReplayScript)
+	s.handle(mux, "POST /api/findings/{id}/verifier", perm.Authenticated, s.retryVerifier) // re-run the independent verifier (Phase 5)
+	s.handle(mux, "GET /api/findings/{id}/assessments", perm.Authenticated, s.listAssessments)
 	s.handle(mux, "GET /api/exploration/findings/{id}/lineage", perm.Authenticated, s.findingLineage)
 	s.handle(mux, "POST /api/exploration/findings/{id}/deepen", perm.Authenticated, s.deepenFinding)
 	s.handle(mux, "GET /api/exploration/findings/{id}/retests", perm.Authenticated, s.listFindingRetests)
@@ -1207,6 +1214,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/skills", perm.Authenticated, s.fsCreateSkill)
 	s.handle(mux, "POST /api/skills/upload", perm.Authenticated, s.fsUploadSkill)
 	s.handle(mux, "DELETE /api/skills/{name}", perm.Authenticated, s.fsDeleteSkill)
+	s.handle(mux, "GET /api/skills/search", perm.Authenticated, s.fsSearchSkills)     // metadata-only skill search
 	s.handle(mux, "GET /api/skills/missing", perm.Authenticated, s.fsMissingSkills)   // names of skills that were invoked but do not exist
 	s.handle(mux, "GET /api/skills/{name}/usage", perm.Authenticated, s.fsSkillUsage) // recent invocations of one skill
 	s.handle(mux, "PUT /api/skills/{name}/meta", perm.Authenticated, s.fsUpdateSkillMeta)
@@ -1550,6 +1558,15 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := s.applyTaskControl(t, req.Action)
 	if err != nil {
+		var outside *errOutsideAuthorizedWindow
+		if errors.As(err, &outside) {
+			body := map[string]any{"error": outside.Error(), "code": "outside_authorized_window"}
+			if outside.NextAllowedAt != nil {
+				body["next_allowed_at"] = outside.NextAllowedAt.UTC().Format(time.RFC3339)
+			}
+			writeJSON(w, 409, body)
+			return
+		}
 		writeErr(w, 409, err.Error())
 		return
 	}
@@ -3112,7 +3129,11 @@ func (s *Server) findingLineage(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"nodes": taskNodeDTOs(nodes), "edges": edgeDTOs(edges)})
+	out := map[string]any{"nodes": taskNodeDTOs(nodes), "edges": edgeDTOs(edges)}
+	if rev, err := t.Store.PlanRevision(); err == nil {
+		out["plan_revision"] = rev // Phase 5: optimistic plan revision for add_intent
+	}
+	writeJSON(w, 200, out)
 }
 
 // patchFinding partially updates a finding: any subset of {status, severity}.
@@ -5368,12 +5389,40 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(md))
 		return
 	}
-	md := report.Markdown(report.Input{
+	// Verifier assessments are only needed by the SARIF export (one query).
+	assessments := map[int64]*db.FindingAssessment{}
+	if s.m.pg != nil && r.URL.Query().Get("format") == "sarif" {
+		ids := make([]int64, 0, len(quality))
+		for _, q := range quality {
+			if q.ID > 0 {
+				ids = append(ids, q.ID)
+			}
+		}
+		if latest, err := s.m.pg.LatestAssessmentsByFindings(ids); err == nil {
+			assessments = latest
+		} else {
+			log.Printf("[report] task=%s assessments: %v", t.ID, err)
+		}
+	}
+	input := report.Input{
 		Title: t.Description, Goal: t.Goal, GeneratedAt: time.Now(),
 		AssetCounts: counts, Findings: findings, Coverage: ledger,
 		Quality: quality, Verified: verified, OOBEvidence: oobEvidence, Artifacts: artifacts,
-		Cleanup: cleanup,
-	})
+		Cleanup: cleanup, Assessments: assessments,
+	}
+	if r.URL.Query().Get("format") == "sarif" {
+		out, err := report.SARIF(input, BuildVersion)
+		if err != nil {
+			writeErr(w, 500, "report unavailable: SARIF encoding failed")
+			return
+		}
+		w.Header().Set("Content-Type", "application/sarif+json")
+		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"artex-%s.sarif\"", t.ID))
+		w.WriteHeader(200)
+		_, _ = w.Write(out)
+		return
+	}
+	md := report.Markdown(input)
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 	w.WriteHeader(200)
 	_, _ = w.Write([]byte(md))

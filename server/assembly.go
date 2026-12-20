@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
@@ -53,19 +54,61 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 		serverTools := map[string][]string{} // server name → its tool names
 		var allNames, globalNames []string
 		globalSet := map[string]bool{}
+		var skillDeny func(string) (bool, string)
+		var gateMeta map[string]SkillGateMeta
+		var allReg *skill.Registry
 		if agentKey != "auto" {
-			if names, _ := pg.AgentSkillNames(a.ID); len(names) > 0 {
-				nameSet := make(map[string]bool, len(names))
-				for _, n := range names {
-					nameSet[n] = true
-				}
-				if allReg, err := loadSkillsConfined(skillDir); err == nil && allReg != nil {
-					reg = skill.NewRegistry()
-					for _, s := range allReg.List() {
-						// match by directory name (Base of Dir), not by skill display Name
-						if s.Dir != "" && nameSet[filepath.Base(s.Dir)] {
-							reg.Add(s)
+			names, _ := pg.AgentSkillNames(a.ID)
+			nameSet := make(map[string]bool, len(names))
+			for _, n := range names {
+				nameSet[n] = true
+			}
+			if loaded, err := loadSkillsConfined(skillDir); err == nil && loaded != nil {
+				allReg = loaded
+				gateMeta = loadSkillGateMetaMap(skillDir, allReg)
+				// Resolve both display name and directory name to the gated set.
+				byAny := map[string]string{}
+				for _, sk := range allReg.List() {
+					dir := ""
+					if sk.Dir != "" {
+						dir = filepath.Base(sk.Dir)
+					}
+					if dir != "" {
+						byAny[dir] = dir
+						if sk.Name != "" {
+							byAny[sk.Name] = dir
 						}
+					}
+				}
+				skillDeny = func(name string) (bool, string) {
+					dir, ok := byAny[name]
+					if !ok {
+						return false, ""
+					}
+					if !nameSet[dir] {
+						return true, "not_visible"
+					}
+					if m, ok := gateMeta[dir]; ok {
+						if reason := m.DenyReason(a.Role, a.Key); reason != "" {
+							return true, reason
+						}
+					}
+					return true, ""
+				}
+				if len(names) > 0 {
+					reg = skill.NewRegistry()
+					for _, sk := range allReg.List() {
+						if sk.Dir == "" {
+							continue
+						}
+						dir := filepath.Base(sk.Dir)
+						if !nameSet[dir] {
+							continue
+						}
+						if m, ok := gateMeta[dir]; ok && m.DenyReason(a.Role, a.Key) != "" {
+							continue
+						}
+						reg.Add(sk)
 					}
 					if len(reg.List()) == 0 {
 						reg = nil
@@ -201,7 +244,10 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 			// so the run's task/session ids ride in on the ctx (agent.RunInfo). Read it
 			// once here — this closure is rebuilt per run, so the captured value always
 			// belongs to this run.
-			extra = append(extra, meterSkillTool(reg.Tool(), pg, reg, a.Key, agent.RunInfoFrom(ctx)))
+			extra = append(extra, meterSkillToolWithGate(reg.Tool(), pg, reg, a.Key, agent.RunInfoFrom(ctx), skillDeny))
+		}
+		if allReg != nil && skillDeny != nil {
+			extra = append(extra, buildSkillSearchTool(allReg, gateMeta, a.Role, a.Key))
 		}
 
 		// host tools (traffic / orchestration / custom) — added to every agent's base;
@@ -352,16 +398,34 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 		}
 		runInfo := agent.RunInfoFrom(ctx)
 		noSandbox := agent.SandboxContextMissing(ctx)
+		// Phase 5: target-facing tools are refused while the task's RoE time
+		// window is closed; internal graph tools pass through. The policy is
+		// read once per assembly, and tools are only wrapped when a window exists.
+		var windowPolicy *db.ActionPolicy
+		if runInfo.TaskID > 0 {
+			if policy, err := pg.GetActionPolicyByTask(runInfo.TaskID); err == nil &&
+				(len(policy.AuthorizedWindows) > 0 || len(policy.BlackoutWindows) > 0) {
+				windowPolicy = &policy
+			}
+		}
 		resolve := func(t actool.CoreTool, row *db.Tool) actool.CoreTool {
 			var schema map[string]any
 			if len(row.Schema) > 0 {
 				_ = json.Unmarshal(row.Schema, &schema)
 			}
-			return meterTool(agent.DecorateTool(t, row.Description, schema), pg, row.Key, agentKey, runInfo)
+			out := meterTool(agent.DecorateTool(t, row.Description, schema), pg, row.Key, agentKey, runInfo)
+			if windowPolicy != nil {
+				policy := windowPolicy
+				out = roeWindowGuard(out, func(context.Context) (*db.WindowState, error) {
+					st, err := policy.WindowStateAt(time.Now())
+					return &st, err
+				})
+			}
+			return out
 		}
 		out := tools[:0:0]
 		for _, t := range tools {
-			t = diagnoseBashTool(t)
+			t = diagnoseBashTool(tagInjectionTool(t)) // scan results (Phase 5) under the diagnostic wrapper
 			row, known := byKey[t.Name()]
 			if !known { // MCP/skill/host tool: no row → untouched
 				out = append(out, t)
@@ -443,7 +507,7 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 				}
 			}
 		}
-		return out
+		return tagInjection(out)
 	})
 }
 
@@ -509,4 +573,21 @@ func sharedBrowserAllowedInSandbox(ctx context.Context, m *db.MCPServer) bool {
 		}
 	}
 	return false
+}
+
+// tagInjection wraps every resolved tool so its result text is scanned for
+// prompt-injection patterns (Phase 5). Read-only graph tools are tagged too:
+// any text that reaches the model is worth the fixed cost of the RE2 scan.
+func tagInjection(tools []actool.CoreTool) []actool.CoreTool {
+	for i, t := range tools {
+		if t.Name() == "Bash" {
+			continue // already wrapped below diagnoseBashTool
+		}
+		tools[i] = tagInjectionTool(t)
+	}
+	return tools
+}
+
+func tagInjectionTool(t actool.CoreTool) actool.CoreTool {
+	return &injectionTaggedTool{CoreTool: t, toolKey: t.Name()}
 }

@@ -76,6 +76,11 @@ func TestCFSettingsAPI(t *testing.T) {
 		s.Handler().ServeHTTP(rec, req)
 		return rec
 	}
+	// The setting lives in the shared test database; start from the documented
+	// default regardless of what an earlier (possibly interrupted) run left.
+	if _, err := s.m.pg.Exec(`DELETE FROM settings WHERE key=$1`, settingCF); err != nil {
+		t.Fatal(err)
+	}
 	// Default: disabled, unset.
 	rec := do(http.MethodGet, "/api/settings/cf", "")
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"enabled":false`) {
