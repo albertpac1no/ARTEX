@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -52,6 +53,10 @@ func (e dataEnvelope) intro() string {
 
 // wrap frames content as the derived field named field.
 func (e dataEnvelope) wrap(field, content string) string {
+	// Phase 5: special tokens are defanged and the derived text is scanned for
+	// prompt-injection patterns before it reaches the planner/worker prompt.
+	content = DefangSpecialTokens(content)
+	ScanAndReport(context.Background(), "derived_field:"+field, content)
 	return dataOpenPrefix + e.nonce + " field=" + field + "]]\n" +
 		quoteHookRefusals(dataMarkerNeutraliser.Replace(content)) + "\n" +
 		dataClosePrefix + e.nonce + "]]"
