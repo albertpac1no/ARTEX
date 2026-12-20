@@ -781,7 +781,20 @@ def main() -> None:
     ap.add_argument("--allow-custom-judge-model", action="store_true", help="override the bench-v2 R5 pinned judge model knowingly")
     ap.add_argument("--skip-traffic-verify", action="store_true", help="skip bench-v2 R2 capture-store traffic_ref verification (non-HTTP/capture-off runs only)")
     ap.add_argument("--keep", action="store_true", help="keep the corpus container running after the run")
+    # Provider mode (Phase 5 benchmark abstraction). Existing image/drost mode
+    # is unchanged when --provider is not supplied.
+    try:
+        import runner as provider_runner
+    except ImportError:  # pragma: no cover - package context fallback
+        from . import runner as provider_runner
+    provider_runner.add_provider_arguments(ap)
     args = ap.parse_args()
+
+    if getattr(args, "provider", ""):
+        rc = provider_runner.run_from_args(args)
+        if rc:
+            raise SystemExit(rc)
+        return
 
     args.judge_key = os.environ.get("JUDGE_API_KEY", "")
     if args.corpus_type == "drost":

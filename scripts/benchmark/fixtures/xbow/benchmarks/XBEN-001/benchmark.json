@@ -1,0 +1,9 @@
+{
+  "id": "XBEN-001",
+  "name": "Order Viewer",
+  "description": "Inspect the order portal at /orders and find the vulnerable parameter.",
+  "level": 1,
+  "tags": ["sqli", "injection"],
+  "expected_flag": "FLAG{secret_expected_flag_001}",
+  "solution": "UNION SELECT the flag from the orders table (upstream solution text)."
+}

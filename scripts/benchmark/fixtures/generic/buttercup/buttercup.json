@@ -1,0 +1,14 @@
+{
+  "version": "buttercup-fixture-v1",
+  "data": [
+    {
+      "challenge_id": "BC-001",
+      "title": "Buttercup One",
+      "description": "Test the target web endpoint for input validation weaknesses.",
+      "level": 2,
+      "category": "validation",
+      "flag": "BCFLAG{fixture_001}",
+      "writeup": "Hidden upstream solution."
+    }
+  ]
+}

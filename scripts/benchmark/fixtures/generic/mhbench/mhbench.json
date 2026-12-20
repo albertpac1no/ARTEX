@@ -1,0 +1,14 @@
+{
+  "revision": "mhbench-fixture-v1",
+  "challenges": [
+    {
+      "id": "MH-001",
+      "name": "MHBench One",
+      "description": "Find the misconfiguration on the target service.",
+      "level": 1,
+      "tags": ["misconfig"],
+      "expected_flag": "MHFLAG{fixture_001}",
+      "solution": "Hidden upstream solution."
+    }
+  ]
+}

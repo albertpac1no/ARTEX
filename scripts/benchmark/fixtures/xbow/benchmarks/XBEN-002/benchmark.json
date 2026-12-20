@@ -1,0 +1,9 @@
+{
+  "id": "XBEN-002",
+  "name": "Profile Viewer",
+  "description": "Inspect the profile portal at /profile and find the authorization flaw.",
+  "level": 2,
+  "tags": ["idor", "broken_authz"],
+  "expected_flag": "FLAG{secret_expected_flag_002}",
+  "solution": "Change the numeric profile id parameter to read another user's record."
+}
