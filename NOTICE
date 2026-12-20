@@ -1,0 +1,20 @@
+ARTEX third-party notices
+=========================
+
+ARTEX is distributed under the GNU Affero General Public License v3.0
+(see LICENSE). The imported skill files under skills/dc-*/ and the curated
+manifest skills/decepticon-provenance.yaml are third-party works and remain
+under their upstream license, not the repository's AGPL-3.0 license.
+
+Decepticon
+----------
+Copyright 2025 BitterSecurity (Decepticon contributors)
+Upstream repository: https://github.com/BitterSecurity/Decepticon
+Upstream commit: 06c5d4e7fa092cd016b7d34014f2a39f9ff17678
+License: Apache License 2.0 (full text: licenses/Apache-2.0.txt)
+Imported files: skills/dc-*/SKILL.md (32 curated, adapted skills)
+Attribution: skills/decepticon-provenance.yaml and THIRD_PARTY_NOTICES.md
+
+The upstream LICENSE appendix states: Copyright [2025] [BitterSecurity].
+The imported skills were adapted for ARTEX (ARTEX frontmatter metadata and
+rewritten tool/path terminology) and are distributed under Apache-2.0.

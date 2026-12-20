@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"path/filepath"
 	"strings"
@@ -30,19 +31,78 @@ type meteredSkill struct {
 	reg      *skill.Registry
 	agentKey string
 	ri       agent.RunInfo
+	// deny reports a skill that exists on disk but was filtered out of this
+	// agent's registry (visibility or role gate), with the audit reason.
+	deny func(name string) (found bool, reason string)
 }
 
 // meterSkillTool returns t unchanged when there is no DB to meter into.
 func meterSkillTool(t actool.CoreTool, pg *db.DB, reg *skill.Registry, agentKey string, ri agent.RunInfo) actool.CoreTool {
+	return meterSkillToolWithGate(t, pg, reg, agentKey, ri, nil)
+}
+
+func meterSkillToolWithGate(t actool.CoreTool, pg *db.DB, reg *skill.Registry, agentKey string, ri agent.RunInfo, deny func(string) (bool, string)) actool.CoreTool {
 	if pg == nil {
 		return t
 	}
-	return &meteredSkill{CoreTool: t, pg: pg, reg: reg, agentKey: agentKey, ri: ri}
+	return &meteredSkill{CoreTool: t, pg: pg, reg: reg, agentKey: agentKey, ri: ri, deny: deny}
 }
 
 func (m *meteredSkill) Call(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
-	m.record(input)
+	if denied, name, reason, ok := m.denied(input); ok {
+		return actool.Errorf(fmt.Sprintf("skill %q is not available to this agent (%s)", name, reason)), nil
+	} else if !denied {
+		m.record(input)
+	}
 	return m.CoreTool.Call(ctx, input, tc)
+}
+
+// denied audits (and reports) a call to a skill that exists on disk but is not
+// in this agent's registry due to role gating or visibility.
+func (m *meteredSkill) denied(input json.RawMessage) (bool, string, string, bool) {
+	if m.deny == nil {
+		return false, "", "", false
+	}
+	var in struct {
+		Name string `json:"name"`
+		Args string `json:"args"`
+	}
+	if err := json.Unmarshal(input, &in); err != nil {
+		return false, "", "", false
+	}
+	name := strings.TrimSpace(in.Name)
+	if name == "" || (m.reg != nil && func() bool { _, ok := m.reg.Get(name); return ok }()) {
+		return false, name, "", false
+	}
+	found, reason := m.deny(name)
+	if !found {
+		return false, name, "", false
+	}
+	_ = m.recordDecision(name, len(in.Args), true, false, reason)
+	return true, name, reason, true
+}
+
+func (m *meteredSkill) recordDecision(name string, argsLen int, found, allowed bool, deniedReason string) error {
+	stored := name
+	if !found {
+		stored = cutLedgerSkillName(name) // only model-invented names are capped
+	}
+	err := m.pg.InsertSkillUsage(&db.SkillUsage{
+		Skill:         stored,
+		AgentKey:      m.agentKey,
+		TaskID:        m.ri.TaskID,
+		ExplorationID: m.ri.ExplorationID,
+		IntentID:      m.ri.IntentID,
+		SessionID:     m.ri.SessionID,
+		ArgsLen:       argsLen,
+		Found:         found,
+		Allowed:       allowed,
+		DeniedReason:  deniedReason,
+	})
+	if err != nil {
+		log.Printf("[skillusage] insert: %v", err)
+	}
+	return err
 }
 
 // record appends the ledger row. Best-effort by design: a metering failure must
@@ -73,19 +133,15 @@ func (m *meteredSkill) record(input json.RawMessage) {
 	if !found {
 		name = cutLedgerSkillName(name)
 	}
-	err := m.pg.InsertSkillUsage(&db.SkillUsage{
-		Skill:         name,
-		AgentKey:      m.agentKey,
-		TaskID:        m.ri.TaskID,
-		ExplorationID: m.ri.ExplorationID,
-		IntentID:      m.ri.IntentID,
-		SessionID:     m.ri.SessionID,
-		ArgsLen:       len(in.Args),
-		Found:         found,
-	})
-	if err != nil {
-		log.Printf("[skillusage] insert: %v", err)
+	deniedReason := ""
+	if found {
+		if m.deny != nil {
+			if dfound, reason := m.deny(name); dfound && reason != "" {
+				deniedReason = reason
+			}
+		}
 	}
+	_ = m.recordDecision(name, len(in.Args), found, deniedReason == "", deniedReason)
 }
 
 func cutLedgerSkillName(name string) string {

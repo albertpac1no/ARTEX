@@ -1,0 +1,301 @@
+# Curated skill imports from Decepticon
+# Upstream: https://github.com/BitterSecurity/Decepticon
+# License: Apache-2.0 (Copyright 2025-2026 Decepticon contributors)
+# Upstream commit: 06c5d4e7fa092cd016b7d34014f2a39f9ff178
+# Each imported skill remains under the upstream license; see NOTICE and
+# THIRD_PARTY_NOTICES.md. sha256 is over the imported SKILL.md bytes;
+# source_sha256 is over the upstream source file bytes.
+upstream:
+  repo: https://github.com/BitterSecurity/Decepticon
+  license: Apache-2.0
+  commit: 06c5d4e7fa092cd016b7d34014f2a39f9ff178
+  notice: THIRD_PARTY_NOTICES.md
+skills:
+- name: dc-seven-question-gate
+  source_path: packages/decepticon/decepticon/skills/plugins/verifier/seven-question-gate/SKILL.md
+  dest: skills/dc-seven-question-gate/SKILL.md
+  author: Decepticon contributors
+  license: Apache-2.0
+  upstream_commit: 06c5d4e7fa092cd016b7d34014f2a39f9ff178
+  adapted: true
+  sha256: a896a847ceab7e4e95cf701ae98589845bb08fde8fb8ecde19409b5c72a59390
+  source_sha256: 21451eac8d085d007c6efe10b1dff8f879f5eb1d6ad0f8cd7c73608515aa4bdf
+- name: dc-counterevidence
+  source_path: docs/methodology-skills/counterevidence.md
+  dest: skills/dc-counterevidence/SKILL.md
+  author: Decepticon contributors
+  license: Apache-2.0
+  upstream_commit: 06c5d4e7fa092cd016b7d34014f2a39f9ff178
+  adapted: true
+  sha256: 104488a175510b1b54d516ab092ca372dcde15e1dbea97efaf7fa70c323760fc
+  source_sha256: a58d6a4fe45b1e606847597b9e0418f64b18562e28b79f7997d9e37cc19dd9cc
+- name: dc-severity-calibration
+  source_path: docs/methodology-skills/severity_calibration.md
+  dest: skills/dc-severity-calibration/SKILL.md
+  author: Decepticon contributors
+  license: Apache-2.0
+  upstream_commit: 06c5d4e7fa092cd016b7d34014f2a39f9ff178
+  adapted: true
+  sha256: 9d5bbc4672903a722e17238246a56ed9c8babba7aed591fc6311b922fc1e87c1
+  source_sha256: c2e52adcba43608e37e075ab6064c4afb261c705481a80a3da03a2eac9c1bd84
+- name: dc-attack-chaining
+  source_path: docs/methodology-skills/attack_chaining.md
+  dest: skills/dc-attack-chaining/SKILL.md
+  author: Decepticon contributors
+  license: Apache-2.0
+  upstream_commit: 06c5d4e7fa092cd016b7d34014f2a39f9ff178
+  adapted: true
+  sha256: 41b73dce6b7545b9137517f5fd3783418117fd268c6b79ec6759c17c5e0e489b
+  source_sha256: 9873c01e8122584ab7a50a3e75d2a0c703f90691b1f2d3425d703023b05df6a9
+- name: dc-fix-verification
+  source_path: docs/methodology-skills/fix_verification.md
+  dest: skills/dc-fix-verification/SKILL.md
+  author: Decepticon contributors
+  license: Apache-2.0
+  upstream_commit: 06c5d4e7fa092cd016b7d34014f2a39f9ff178
+  adapted: true
+  sha256: 872bf500009189d10a077ee55119865e8487d4f1c2b27bec07ae531a2d864049
+  source_sha256: c01a2546cd2f72dcdea945db9a3a92452054ee456e622cd28733662db1ff3a39
+- name: dc-bounty-report
+  source_path: packages/decepticon/decepticon/skills/plugins/verifier/bounty-report/SKILL.md
+  dest: skills/dc-bounty-report/SKILL.md
+  author: Decepticon contributors
+  license: Apache-2.0
+  upstream_commit: 06c5d4e7fa092cd016b7d34014f2a39f9ff178
+  adapted: true
+  sha256: 09bbeac3e7b4dbaee7c3f103ff5335b40ff38d6769a98be6391953ec4fcdc463
+  source_sha256: 0b9e28aa1b6c977253089c76d9f4f5aeabdceb99599b154394ec7dcd130e5653
+- name: dc-verifier-playbook
+  source_path: packages/decepticon/decepticon/skills/plugins/verifier/SKILL.md
+  dest: skills/dc-verifier-playbook/SKILL.md
+  author: Decepticon contributors
+  license: Apache-2.0
+  upstream_commit: 06c5d4e7fa092cd016b7d34014f2a39f9ff178
+  adapted: true
+  sha256: 9cdd25b133b0a80035b4afdce7a6fa32ff1f33e0817fd0f2110c3920121320de
+  source_sha256: 02eee73fe03221abfb0124e6adfa2c941da583d9a90e0d141a1c0106d01f7911
+- name: dc-ssrf
+  source_path: packages/decepticon/decepticon/skills/standard/exploit/web/ssrf/SKILL.md
+  dest: skills/dc-ssrf/SKILL.md
+  author: Decepticon contributors
+  license: Apache-2.0
+  upstream_commit: 06c5d4e7fa092cd016b7d34014f2a39f9ff178
+  adapted: true
+  sha256: cf814242be5e8b815ff2355fa4c9888d702ccec3b5cc34a56a392ab6d035f7b6
+  source_sha256: 2c3b38a5983a0dd4158df5c8688f899676a4a2935095c86e395685d600772971
+- name: dc-sqli
+  source_path: packages/decepticon/decepticon/skills/standard/exploit/web/sqli/SKILL.md
+  dest: skills/dc-sqli/SKILL.md
+  author: Decepticon contributors
+  license: Apache-2.0
+  upstream_commit: 06c5d4e7fa092cd016b7d34014f2a39f9ff178
+  adapted: true
+  sha256: 6193e44884a99bf0fff0942fcf42e4a85c028b21bda756dc3b83a6815caf507f
+  source_sha256: 0b9722ec77d74fde385c0b74153f3fac0587be872c6966b1245d4194c055d098
+- name: dc-xss
+  source_path: packages/decepticon/decepticon/skills/standard/exploit/web/xss/SKILL.md
+  dest: skills/dc-xss/SKILL.md
+  author: Decepticon contributors
+  license: Apache-2.0
+  upstream_commit: 06c5d4e7fa092cd016b7d34014f2a39f9ff178
+  adapted: true
+  sha256: a62b323e6fa4eafc3ef0dbcb12bd6879bee9771ccde96a97dc0ba11980027699
+  source_sha256: bfe73052bc574a8a46246a40e2091197aede8551c479200fee1c331c1e25952c
+- name: dc-jwt
+  source_path: packages/decepticon/decepticon/skills/standard/exploit/web/jwt/SKILL.md
+  dest: skills/dc-jwt/SKILL.md
+  author: Decepticon contributors
+  license: Apache-2.0
+  upstream_commit: 06c5d4e7fa092cd016b7d34014f2a39f9ff178
+  adapted: true
+  sha256: a24ce059d8e47c21ac874c8837eb62293a1b777cc34f4592a56866b72268cea6
+  source_sha256: 8d4ce408617374eb648dcf6896bce60f156bb3292f2e18d200bfdf6cf75c4143
+- name: dc-oauth
+  source_path: packages/decepticon/decepticon/skills/standard/exploit/web/oauth/SKILL.md
+  dest: skills/dc-oauth/SKILL.md
+  author: Decepticon contributors
+  license: Apache-2.0
+  upstream_commit: 06c5d4e7fa092cd016b7d34014f2a39f9ff178
+  adapted: true
+  sha256: 8f92af394c6dccdbd5732555356da516ea7504dae4c6c29a2e52e58c722c44c1
+  source_sha256: 25a010cb53a47002028e304984d398d4d49cd1f9a1b9615b5b4642e5bed0af90
+- name: dc-graphql
+  source_path: packages/decepticon/decepticon/skills/standard/exploit/web/graphql/SKILL.md
+  dest: skills/dc-graphql/SKILL.md
+  author: Decepticon contributors
+  license: Apache-2.0
+  upstream_commit: 06c5d4e7fa092cd016b7d34014f2a39f9ff178
+  adapted: true
+  sha256: 7b9aa8b337833c715a6d93e89bb45e2d761b118b01ba5f83555fa4a58ef16d43
+  source_sha256: c2110b4011ebdb698df48fb0cb5746f561028ee8d259f121e6a00754dbbe7ebc
+- name: dc-csrf
+  source_path: packages/decepticon/decepticon/skills/standard/exploit/web/csrf/SKILL.md
+  dest: skills/dc-csrf/SKILL.md
+  author: Decepticon contributors
+  license: Apache-2.0
+  upstream_commit: 06c5d4e7fa092cd016b7d34014f2a39f9ff178
+  adapted: true
+  sha256: 0540db7d3d1891e3bc639855d23108d44fea14ce1831d015acb72d138a68e501
+  source_sha256: ae46d742cc4f8be7b982603c79ef09837669e8f0a72c96cce512b57524116cd1
+- name: dc-cors
+  source_path: packages/decepticon/decepticon/skills/standard/exploit/web/cors/SKILL.md
+  dest: skills/dc-cors/SKILL.md
+  author: Decepticon contributors
+  license: Apache-2.0
+  upstream_commit: 06c5d4e7fa092cd016b7d34014f2a39f9ff178
+  adapted: true
+  sha256: 0942a6ce8c4c598d8201ec14010a78577509fb1deeb1f93a4df1931c6033ab8f
+  source_sha256: 6ae3ed9cf31a9ecbca2bdf06f2958e40b2a68b7796c884fb45f430d420eecd94
+- name: dc-race-condition
+  source_path: packages/decepticon/decepticon/skills/standard/exploit/web/race-condition/SKILL.md
+  dest: skills/dc-race-condition/SKILL.md
+  author: Decepticon contributors
+  license: Apache-2.0
+  upstream_commit: 06c5d4e7fa092cd016b7d34014f2a39f9ff178
+  adapted: true
+  sha256: 2dd14223032ccdac3f64f793b0458740b47059d28f52b921967c433928622fbc
+  source_sha256: 6173d6156796c4902bce38e7dcefea906a69db33bf1e4c73907fc968cef4e92c
+- name: dc-business-logic
+  source_path: packages/decepticon/decepticon/skills/standard/exploit/web/business-logic/SKILL.md
+  dest: skills/dc-business-logic/SKILL.md
+  author: Decepticon contributors
+  license: Apache-2.0
+  upstream_commit: 06c5d4e7fa092cd016b7d34014f2a39f9ff178
+  adapted: true
+  sha256: 0de6407f3fd0c03ed4c88b85acae5e12b195810ffe5c15f75dbc4941dda3ae89
+  source_sha256: 30bdc2c99d7241ace5e5c2da88f7e6408981997180bb9a3cfc25a802306db701
+- name: dc-open-redirect
+  source_path: packages/decepticon/decepticon/skills/standard/exploit/web/open-redirect/SKILL.md
+  dest: skills/dc-open-redirect/SKILL.md
+  author: Decepticon contributors
+  license: Apache-2.0
+  upstream_commit: 06c5d4e7fa092cd016b7d34014f2a39f9ff178
+  adapted: true
+  sha256: 4fa11749ebd58949de1fd9cc21dd053ae1cf7626472a9ee230cb169f0ffde027
+  source_sha256: 49272ace8947f1c25e3e56ff9cebbf74a903f202b4bd3270dec236e4c331485d
+- name: dc-api-enumeration
+  source_path: packages/decepticon/decepticon/skills/standard/recon/web-recon/api-enumeration/SKILL.md
+  dest: skills/dc-api-enumeration/SKILL.md
+  author: Decepticon contributors
+  license: Apache-2.0
+  upstream_commit: 06c5d4e7fa092cd016b7d34014f2a39f9ff178
+  adapted: true
+  sha256: 664f4a76ee7dbd553772b1e70fd1eae35f217539c64a689af8e4491ad4de0740
+  source_sha256: 5ad036701c1bcc745853e2cc57d00e8726b8111f81bcf02755a272ccbe381f0e
+- name: dc-auth-mapping
+  source_path: packages/decepticon/decepticon/skills/standard/recon/web-recon/auth-mapping/SKILL.md
+  dest: skills/dc-auth-mapping/SKILL.md
+  author: Decepticon contributors
+  license: Apache-2.0
+  upstream_commit: 06c5d4e7fa092cd016b7d34014f2a39f9ff178
+  adapted: true
+  sha256: 298745beb68fc1e5613db0661422c5cf301248247e44d3fbb785c74e150d5886
+  source_sha256: 48e2831d9b869df129fc9c70c4f52a39ab3da43d26fab30f333038d4a5a38890
+- name: dc-subdomain-takeover
+  source_path: packages/decepticon/decepticon/skills/standard/recon/web-recon/subdomain-takeover/SKILL.md
+  dest: skills/dc-subdomain-takeover/SKILL.md
+  author: Decepticon contributors
+  license: Apache-2.0
+  upstream_commit: 06c5d4e7fa092cd016b7d34014f2a39f9ff178
+  adapted: true
+  sha256: a10df818c4547a01f0ac60bf21612ad59a6ca29aa3f64af6d3b7876dd83fc866
+  source_sha256: 3aafefd4d9f4df27de5748427648d4cf771acc92a6d85a65574f6b7cbfceba37
+- name: dc-waf-detection
+  source_path: packages/decepticon/decepticon/skills/standard/recon/web-recon/waf-detection/SKILL.md
+  dest: skills/dc-waf-detection/SKILL.md
+  author: Decepticon contributors
+  license: Apache-2.0
+  upstream_commit: 06c5d4e7fa092cd016b7d34014f2a39f9ff178
+  adapted: true
+  sha256: 983cc4e302291a9b886c9a4b73575fb4dd4563af26df42a1529926b09befc655
+  source_sha256: 5b415547991ea8b262c826d5f06909ddb70dbd5c54b61fea3c7f28d6add5b06e
+- name: dc-cloud-recon
+  source_path: packages/decepticon/decepticon/skills/standard/recon/cloud-recon/SKILL.md
+  dest: skills/dc-cloud-recon/SKILL.md
+  author: Decepticon contributors
+  license: Apache-2.0
+  upstream_commit: 06c5d4e7fa092cd016b7d34014f2a39f9ff178
+  adapted: true
+  sha256: a50a16fa09200845e5c8127dd2c145499f68ea032c70afe8e933ef6b0d27c666
+  source_sha256: ded1e703978c5d494b42c0fcf3044ab2c054a875d9e6149dca7fbbdf947559e6
+- name: dc-aws-iam-enum
+  source_path: packages/decepticon/decepticon/skills/standard/cloud/aws-iam-enum/SKILL.md
+  dest: skills/dc-aws-iam-enum/SKILL.md
+  author: Decepticon contributors
+  license: Apache-2.0
+  upstream_commit: 06c5d4e7fa092cd016b7d34014f2a39f9ff178
+  adapted: true
+  sha256: 736996ffe4dd2fef298fa477fcef9143ab07e1f441b556b853db360cdb2d5043
+  source_sha256: ea41fcf849b6c9f75186079f8c1701d8fb6db3f8d96d6f2599242e355fa7fb87
+- name: dc-aws-iam-passrole-chain
+  source_path: packages/decepticon/decepticon/skills/standard/cloud/aws-iam-passrole-chain/SKILL.md
+  dest: skills/dc-aws-iam-passrole-chain/SKILL.md
+  author: Decepticon contributors
+  license: Apache-2.0
+  upstream_commit: 06c5d4e7fa092cd016b7d34014f2a39f9ff178
+  adapted: true
+  sha256: 437fa5180861e77fee5a09f82daa43acab38eb53ae6ecb82c367ee28516c0a23
+  source_sha256: 97c7d9b5164a1d0a927471dcc45e17f1bbe0dd131377f4f49e90a49c77fafd59
+- name: dc-imds-pivot
+  source_path: packages/decepticon/decepticon/skills/standard/cloud/imds-pivot/SKILL.md
+  dest: skills/dc-imds-pivot/SKILL.md
+  author: Decepticon contributors
+  license: Apache-2.0
+  upstream_commit: 06c5d4e7fa092cd016b7d34014f2a39f9ff178
+  adapted: true
+  sha256: e8923e3dfad31b723f70b7ca056a793e31a223b8cdd90c83e546113e4e92b668
+  source_sha256: db1077d28473fca241157883f5f7b7b2ef129aec57587e3789fe876a69fe825b
+- name: dc-s3-takeover
+  source_path: packages/decepticon/decepticon/skills/standard/cloud/s3-takeover/SKILL.md
+  dest: skills/dc-s3-takeover/SKILL.md
+  author: Decepticon contributors
+  license: Apache-2.0
+  upstream_commit: 06c5d4e7fa092cd016b7d34014f2a39f9ff178
+  adapted: true
+  sha256: 1c93f3d60df73705ddb91c1bfedf04a6cceef1ccac46ddf831d95982f6b25329
+  source_sha256: d28b4dac894c901411ad210b8e88fb094ceff40283549874cda0bf651691357b
+- name: dc-prompt-injection
+  source_path: packages/decepticon/decepticon/skills/standard/analyst/prompt-injection/SKILL.md
+  dest: skills/dc-prompt-injection/SKILL.md
+  author: Decepticon contributors
+  license: Apache-2.0
+  upstream_commit: 06c5d4e7fa092cd016b7d34014f2a39f9ff178
+  adapted: true
+  sha256: 6ff0e24e3979d08ab70ccda111179c4e5162a94b832f1f987b7f0bc660873283
+  source_sha256: 42290c61f36ebc17c81237608fa071e98a26b340dd3bc0dcd89f50b4fd408213
+- name: dc-trust-boundary
+  source_path: packages/decepticon/decepticon/skills/standard/analyst/trust-boundary/SKILL.md
+  dest: skills/dc-trust-boundary/SKILL.md
+  author: Decepticon contributors
+  license: Apache-2.0
+  upstream_commit: 06c5d4e7fa092cd016b7d34014f2a39f9ff178
+  adapted: true
+  sha256: 8d2f413aaa2f28ddd03da6cf9b632c863c4b4b334fcde4c2e0b0bba69d74ae36
+  source_sha256: c22e8b63619c03140cf5927ab94cb6e884f4fa6164d01cd8f88e80974c08c568
+- name: dc-system-prompt-leakage
+  source_path: packages/decepticon/decepticon/skills/standard/analyst/system-prompt-leakage/SKILL.md
+  dest: skills/dc-system-prompt-leakage/SKILL.md
+  author: Decepticon contributors
+  license: Apache-2.0
+  upstream_commit: 06c5d4e7fa092cd016b7d34014f2a39f9ff178
+  adapted: true
+  sha256: 020c3553fdd9d4fdf0c99d3974435da2317fead7bf3676006f3bb58fb507cfd0
+  source_sha256: d9f593eac579eb75bf700ea51f48681f2f6ca465bbba74df1e46358a1bbb6d3b
+- name: dc-agentic-exploit
+  source_path: packages/decepticon/decepticon/skills/plugins/llm-redteam/t11-agentic-exploit/SKILL.md
+  dest: skills/dc-agentic-exploit/SKILL.md
+  author: Decepticon contributors
+  license: Apache-2.0
+  upstream_commit: 06c5d4e7fa092cd016b7d34014f2a39f9ff178
+  adapted: true
+  sha256: abfd943df024ff5cd688fadb23e326e97c8ca631382d46492de7d37d2feb9ea1
+  source_sha256: 43ef719e22e499f8f691aad938f494f5807883dfe60c83559b11e5e679e7d6ae
+- name: dc-rag-poisoning
+  source_path: packages/decepticon/decepticon/skills/plugins/llm-redteam/t12-rag-poisoning/SKILL.md
+  dest: skills/dc-rag-poisoning/SKILL.md
+  author: Decepticon contributors
+  license: Apache-2.0
+  upstream_commit: 06c5d4e7fa092cd016b7d34014f2a39f9ff178
+  adapted: true
+  sha256: 5deb31d98b4038fcf981d0e6779f37a1f3992c96edcc782b3efe82630a04b6c1
+  source_sha256: a97dd84b6b1a52a0ae55b5cd38d1859c66c6ed854dc6ee39ea32db7beda6b9f1

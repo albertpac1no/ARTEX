@@ -23,16 +23,19 @@ type SkillUsage struct {
 	SessionID     string `json:"session_id"`     // chat conversation id; empty for task runs
 	ArgsLen       int    `json:"args_len"`
 	Found         bool   `json:"found"` // false = the model named a skill that does not exist
+	Allowed       bool   `json:"allowed"`
+	DeniedReason  string `json:"denied_reason,omitempty"`
 }
 
 // InsertSkillUsage appends one ledger row. Best-effort: callers log and continue on
 // error (a lost metering row must never break a skill invocation).
 func (d *DB) InsertSkillUsage(u *SkillUsage) error {
+	allowed := u.Allowed || u.DeniedReason == ""
 	_, err := d.Exec(`
-INSERT INTO skill_usage(skill, agent_key, task_id, exploration_id, intent_id, session_id, args_len, found)
-VALUES ($1, NULLIF($2,''), $3, $4, $5, NULLIF($6,''), $7, $8)`,
+INSERT INTO skill_usage(skill, agent_key, task_id, exploration_id, intent_id, session_id, args_len, found, allowed, denied_reason)
+VALUES ($1, NULLIF($2,''), $3, $4, $5, NULLIF($6,''), $7, $8, $9, $10)`,
 		u.Skill, u.AgentKey, nullIfZero(u.TaskID), nullIfZero(u.ExplorationID),
-		nullIfZero(u.IntentID), u.SessionID, u.ArgsLen, u.Found)
+		nullIfZero(u.IntentID), u.SessionID, u.ArgsLen, u.Found, allowed, u.DeniedReason)
 	return err
 }
 
@@ -65,7 +68,7 @@ SELECT skill, COUNT(*) AS calls,
        COALESCE(STRING_AGG(DISTINCT agent_key, ','), '') AS agents,
        MAX(ts) AS last_used
 FROM skill_usage
-WHERE found
+WHERE found AND allowed
 GROUP BY skill
 ORDER BY COUNT(*) DESC, skill`)
 	if err != nil {
@@ -109,11 +112,13 @@ ORDER BY COUNT(*) DESC, skill`)
 
 // SkillCall is one row of a skill's recent-call list (detail panel).
 type SkillCall struct {
-	TS        time.Time `json:"ts"`
-	AgentKey  string    `json:"agent_key"`
-	TaskID    int64     `json:"task_id"`
-	SessionID string    `json:"session_id"`
-	ArgsLen   int       `json:"args_len"`
+	TS           time.Time `json:"ts"`
+	AgentKey     string    `json:"agent_key"`
+	TaskID       int64     `json:"task_id"`
+	SessionID    string    `json:"session_id"`
+	ArgsLen      int       `json:"args_len"`
+	Allowed      bool      `json:"allowed"`
+	DeniedReason string    `json:"denied_reason,omitempty"`
 }
 
 // RecentSkillCalls returns the most recent invocations of one skill, newest first.
@@ -122,7 +127,7 @@ func (d *DB) RecentSkillCalls(skill string, limit int) ([]SkillCall, error) {
 		limit = 50
 	}
 	rows, err := d.Query(`
-SELECT ts, COALESCE(agent_key,''), COALESCE(task_id,0), COALESCE(session_id,''), args_len
+SELECT ts, COALESCE(agent_key,''), COALESCE(task_id,0), COALESCE(session_id,''), args_len, allowed, COALESCE(denied_reason,'')
 FROM skill_usage
 WHERE skill = $1 AND found
 ORDER BY ts DESC
@@ -134,7 +139,7 @@ LIMIT $2`, skill, limit)
 	out := []SkillCall{}
 	for rows.Next() {
 		var c SkillCall
-		if err := rows.Scan(&c.TS, &c.AgentKey, &c.TaskID, &c.SessionID, &c.ArgsLen); err != nil {
+		if err := rows.Scan(&c.TS, &c.AgentKey, &c.TaskID, &c.SessionID, &c.ArgsLen, &c.Allowed, &c.DeniedReason); err != nil {
 			return nil, err
 		}
 		out = append(out, c)
@@ -148,7 +153,7 @@ func (d *DB) SkillCallsByTask(taskID int64) ([]SkillStat, error) {
 	rows, err := d.Query(`
 SELECT skill, COUNT(*) AS calls, MAX(ts) AS last_used
 FROM skill_usage
-WHERE task_id = $1 AND found
+WHERE task_id = $1 AND found AND allowed
 GROUP BY skill
 ORDER BY COUNT(*) DESC, skill`, taskID)
 	if err != nil {
