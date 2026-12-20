@@ -1446,6 +1446,9 @@ type intentItem struct {
 	Gains        []json.RawMessage `json:"gains"`
 	Consumes     []json.RawMessage `json:"consumes"`
 	WaitForLease bool              `json:"wait_for_lease,omitempty"`
+	// Phase 5 plan-DAG dependencies.
+	RequiredFactIDs    []json.RawMessage `json:"required_fact_ids"`
+	DependsOnIntentIDs []json.RawMessage `json:"depends_on_intent_ids"`
 }
 
 // addOneIntent creates one intent node, links its upstream lineage, and returns the id.
@@ -1532,9 +1535,22 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	if gateWarn != "" {
 		payload["gate_constant_shadow_warning"] = gateWarn
 	}
-	id, err := t.ts.AddIntent(payload, priority, anchors, "planner")
-	if err != nil {
-		return 0, err
+	// Phase 5: explicit dependencies create `requires` edges and can block the
+	// intent until a required fact is confirmed.
+	var id int64
+	if len(it.RequiredFactIDs) > 0 || len(it.DependsOnIntentIDs) > 0 {
+		deps := db.PlanDeps{RequiredFactIDs: pidList(it.RequiredFactIDs), DependsOnIntentIDs: pidList(it.DependsOnIntentIDs)}
+		blockedCode := ""
+		id, blockedCode, err = t.ts.AddIntentWithDeps(payload, priority, anchors, "planner", deps)
+		if err != nil {
+			return 0, err
+		}
+		_ = blockedCode
+	} else {
+		id, err = t.ts.AddIntent(payload, priority, anchors, "planner")
+		if err != nil {
+			return 0, err
+		}
 	}
 	// upstream lineage: link each (validated) fact/finding parent → this intent, so
 	// "multiple facts combine into one new intent" is expressible.
@@ -1557,23 +1573,27 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 		"★Batch preferred: put multiple new directions filtered in one round into the intents array in a single submission (saves round trips vs. one call per item). Returns an ids array, same length and order as intents (failed items get id=0, details in errors). For a single intent, omit intents and pass the top-level summary.\n"+
 		"Stateful targets: check mutation_leases / lease_status before dispatching a competing mutating intent on an already-leased host (prefer read-only work, wait, or kill_work if stale).",
 		obj(map[string]any{
-			"intents":        map[string]any{"type": "array", "description": "[Prefer this] array of exploration directions to add, processed in order. Each element has the same fields as the top-level ones below (summary/asset_ids/parent_ids/priority). The returned ids match this array in length and order.", "items": map[string]any{"type": "object"}},
-			"summary":        str("[single] one sentence describing this exploration direction: what to do + why. Just write the direction clearly; asset ids are not required."),
-			"asset_ids":      map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "the [target asset ids] this direction tests/attacks (**pass whenever possible**, 0/1/many; these are asset ids from list_assets, not exploration node ids): which assets (sites/endpoints/parameters/hosts etc.) this direction targets. Whenever the direction revolves around concrete assets, be sure to pass them — it is the structured marker of 'which targets this exploration hits', used for coverage dedup and linking the intent into the asset lineage. Leave empty only for pure global recon with truly no concrete target assets."},
-			"not_before":     str("Optional RFC3339 time; do not execute this intent before it is due."),
-			"parent_ids":     map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "upstream anchor ids (optional, 0/1/many): which [confirmed fact/finding] nodes this direction is synthesized from. **Only existing fact/finding node ids may be passed — not intents/goals/hints** — an intent must anchor on confirmed knowledge, finding-driven rather than planned out of thin air. Pass several when multiple facts jointly produce one new intent; leave empty for a top-level brand-new recon direction (it is automatically attached to the task's origin fact)."},
-			"priority":       intp("priority 0-10, default 5"),
-			"hypothesis_id":  idp("optional: hypothesis node id this intent tests"),
-			"new_evidence":   str("required when reopening a closed hypothesis"),
-			"reopen_reason":  str("required when reopening a closed hypothesis"),
-			"gains":          map[string]any{"type": "array", "description": "capabilities this intent aims to acquire (capability ids or {verb,object} objects)", "items": map[string]any{}},
-			"consumes":       map[string]any{"type": "array", "description": "capabilities this intent depends on (capability ids or {verb,object} objects)", "items": map[string]any{}},
-			"wait_for_lease": map[string]any{"type": "boolean", "description": "set true when queuing a mutating intent intentionally onto a host with an active mutation lease so the worker calls wait_for_lease first"},
+			"intents":                map[string]any{"type": "array", "description": "[Prefer this] array of exploration directions to add, processed in order. Each element has the same fields as the top-level ones below (summary/asset_ids/parent_ids/priority). The returned ids match this array in length and order.", "items": map[string]any{"type": "object"}},
+			"summary":                str("[single] one sentence describing this exploration direction: what to do + why. Just write the direction clearly; asset ids are not required."),
+			"asset_ids":              map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "the [target asset ids] this direction tests/attacks (**pass whenever possible**, 0/1/many; these are asset ids from list_assets, not exploration node ids): which assets (sites/endpoints/parameters/hosts etc.) this direction targets. Whenever the direction revolves around concrete assets, be sure to pass them — it is the structured marker of 'which targets this exploration hits', used for coverage dedup and linking the intent into the asset lineage. Leave empty only for pure global recon with truly no concrete target assets."},
+			"not_before":             str("Optional RFC3339 time; do not execute this intent before it is due."),
+			"parent_ids":             map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "upstream anchor ids (optional, 0/1/many): which [confirmed fact/finding] nodes this direction is synthesized from. **Only existing fact/finding node ids may be passed — not intents/goals/hints** — an intent must anchor on confirmed knowledge, finding-driven rather than planned out of thin air. Pass several when multiple facts jointly produce one new intent; leave empty for a top-level brand-new recon direction (it is automatically attached to the task's origin fact)."},
+			"priority":               intp("priority 0-10, default 5"),
+			"hypothesis_id":          idp("optional: hypothesis node id this intent tests"),
+			"new_evidence":           str("required when reopening a closed hypothesis"),
+			"reopen_reason":          str("required when reopening a closed hypothesis"),
+			"gains":                  map[string]any{"type": "array", "description": "capabilities this intent aims to acquire (capability ids or {verb,object} objects)", "items": map[string]any{}},
+			"consumes":               map[string]any{"type": "array", "description": "capabilities this intent depends on (capability ids or {verb,object} objects)", "items": map[string]any{}},
+			"wait_for_lease":         map[string]any{"type": "boolean", "description": "set true when queuing a mutating intent intentionally onto a host with an active mutation lease so the worker calls wait_for_lease first"},
+			"required_fact_ids":      map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "Phase 5: fact node ids this intent requires. The intent is created blocked until each is confirmed, and is reopened automatically once they are."},
+			"depends_on_intent_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "Phase 5: intent node ids that must finish before this one; recorded as requires edges. Cycles and chains deeper than 16 are refused."},
+			"expected_plan_revision": map[string]any{"type": "integer", "description": "Phase 5: the plan_revision you read from get_task_graph. The call is refused with plan_revision_conflict when the plan changed since."},
 		}),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
-				Intents    []intentItem `json:"intents"`
-				intentItem              // single mode: top-level summary/asset_ids/parent_ids/priority
+				Intents              []intentItem `json:"intents"`
+				ExpectedPlanRevision *int64       `json:"expected_plan_revision"`
+				intentItem                        // single mode: top-level summary/asset_ids/parent_ids/priority
 			}
 			_ = json.Unmarshal(in, &a)
 			batch := len(a.Intents) > 0
@@ -1595,6 +1615,24 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 				createdAny = true
 			}
 
+			// Phase 5: optimistic plan revision — refuse a batch built on a plan
+			// another writer has since changed.
+			if a.ExpectedPlanRevision != nil {
+				if rev, err := t.ts.PlanRevision(); err == nil {
+					bumped := 0
+					for _, it := range items {
+						if len(it.RequiredFactIDs) > 0 || len(it.DependsOnIntentIDs) > 0 {
+							bumped++
+						}
+					}
+					if rev-int64(bumped) != *a.ExpectedPlanRevision {
+						return actool.Errorf(fmt.Sprintf("%v (expected %d, current %d)", db.ErrPlanRevisionConflict, *a.ExpectedPlanRevision, rev-int64(bumped))), nil
+					}
+				}
+			}
+			if createdAny {
+				_, _ = t.ts.ReopenSatisfiedDependencyBlocks()
+			}
 			// A human drops an intent directly via the main agent → if the task is done
 			// (the goalless branch with no open goals), pull it back to running so a
 			// worker can claim this intent. resumeTask is wired only by the main agent's
@@ -1615,6 +1653,9 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 			out := map[string]any{"ids": ids}
 			if len(errs) > 0 {
 				out["errors"] = errs
+			}
+			if rev, err := t.ts.PlanRevision(); err == nil {
+				out["plan_revision"] = rev
 			}
 			return jsonResult(out)
 		})
@@ -2392,6 +2433,8 @@ func (t *ToolSet) recordFact() actool.CoreTool {
 				}
 				ids[i] = id
 			}
+			// Phase 5: a newly confirmed fact may reopen dependency-blocked intents.
+			_, _ = t.ts.ReopenSatisfiedDependencyBlocks()
 
 			if !batch { // single: keep the original return
 				if e, bad := errs["0"]; bad {

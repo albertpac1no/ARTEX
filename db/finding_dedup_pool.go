@@ -9,7 +9,7 @@ import (
 // exploration_nodes with another table carrying an `id` of its own.
 const prefixedNodeCols = `n.id, n.kind, n.payload, n.priority, n.state, ` +
 	`COALESCE(n.origin,''), COALESCE(n.owner,''), COALESCE(n.blocked_reason,''), ` +
-	`COALESCE(n.delete_reason,''), n.created_at`
+	`COALESCE(n.delete_reason,''), n.created_at, COALESCE(n.blocked_code,'')`
 
 // FindingsSharingAssets returns finding nodes from OTHER tasks that are anchored to
 // at least one of assetIDs.

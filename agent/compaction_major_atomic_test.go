@@ -91,7 +91,7 @@ func (tx majorFakeTx) Commit() error   { tx.state.record("commit"); return nil }
 func (tx majorFakeTx) Rollback() error { tx.state.record("rollback"); return nil }
 
 func majorNodeRow(id int64, kind, payload, state string) []driver.Value {
-	return []driver.Value{id, kind, []byte(payload), int64(0), state, "", "", "", "", time.Unix(0, 0)}
+	return []driver.Value{id, kind, []byte(payload), int64(0), state, "", "", "", "", time.Unix(0, 0), ""}
 }
 
 func (c *majorFakeConn) QueryContext(_ context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
@@ -145,7 +145,7 @@ func (c *majorFakeConn) QueryContext(_ context.Context, query string, args []dri
 					majorNodeRow(id+1, db.KindFact, `{"summary":"result"}`, "confirmed"))
 			}
 		}
-		return &majorFakeRows{cols: make([]string, 10), rows: rows}, nil
+		return &majorFakeRows{cols: make([]string, 11), rows: rows}, nil
 	default:
 		return nil, errors.New("unexpected query in fake: " + q)
 	}
