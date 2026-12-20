@@ -273,22 +273,6 @@ func (s *Server) seedVerifierAgent() {
 		log.Printf("[verifier] failed to bind tools: %v", err)
 	}
 	_ = s.m.pg.SetAgentTriggerBehavior(VerifierAgentKey, "parallel", "none", 5)
-	// Phase 5 schema backfill for DBs seeded before the plan-DAG fields existed
-	// (tools rows are first-insert only). Adds only the missing properties.
-	for _, name := range []string{"required_fact_ids", "depends_on_intent_ids", "expected_plan_revision"} {
-		if row, err := s.m.pg.GetTool("add_intent"); err == nil && row != nil && row.System {
-			var schema map[string]any
-			if json.Unmarshal(row.Schema, &schema) == nil {
-				props := objectProperty(schema, "properties")
-				if _, exists := props[name]; !exists {
-					props[name] = addIntentSchemaProps()[name]
-					if raw, err := json.Marshal(schema); err == nil {
-						_, _ = s.m.pg.Exec(`UPDATE tools SET schema=$2::jsonb, updated_at=now() WHERE key='add_intent' AND system`, string(raw))
-					}
-				}
-			}
-		}
-	}
 	if _, err := s.m.pg.CreateTrigger(&db.AgentTrigger{
 		AgentKey: VerifierAgentKey, Enabled: true, OnToolCall: true,
 		ToolNames: []string{"report_finding"}, ToolCallMessage: verifierToolCallMessage,
@@ -297,6 +281,41 @@ func (s *Server) seedVerifierAgent() {
 		return
 	}
 	log.Printf("[verifier] seeded the verifier agent binding + finding trigger")
+}
+
+// seedPlanDAGToolSchema backfills the Phase 5 add_intent properties on databases
+// whose tools row was seeded before they existed (tools rows are first-insert
+// only). Idempotent and cheap: one read, one write only when a property is
+// missing. Runs on every startup, independently of the one-time verifier seed.
+func (s *Server) seedPlanDAGToolSchema() {
+	row, err := s.m.pg.GetTool("add_intent")
+	if err != nil || row == nil || !row.System {
+		return
+	}
+	var schema map[string]any
+	if json.Unmarshal(row.Schema, &schema) != nil {
+		return
+	}
+	props := objectProperty(schema, "properties")
+	changed := false
+	for name, prop := range addIntentSchemaProps() {
+		if _, exists := props[name]; !exists {
+			props[name] = prop
+			changed = true
+		}
+	}
+	if !changed {
+		return
+	}
+	raw, err := json.Marshal(schema)
+	if err != nil {
+		return
+	}
+	if _, err := s.m.pg.Exec(`UPDATE tools SET schema=$1::jsonb, updated_at=now() WHERE key='add_intent' AND system`, string(raw)); err != nil {
+		log.Printf("[plan-dag] add_intent schema backfill: %v", err)
+		return
+	}
+	log.Printf("[plan-dag] add_intent schema gained the plan-DAG properties")
 }
 
 // postFindingVerification is called by the report_finding path: queue the

@@ -273,6 +273,22 @@ func TestPhase5VerifierSeparationSARIFAndPlanDAG(t *testing.T) {
 	if err != nil || code != "" || intent == 0 {
 		t.Fatalf("intent: %d %q %v", intent, code, err)
 	}
+	// Existing databases get the plan-DAG properties on the add_intent tool.
+	if row, err := s.m.pg.GetTool("add_intent"); err != nil || row == nil {
+		t.Fatalf("add_intent tool: %v", err)
+	} else {
+		var schema struct {
+			Properties map[string]json.RawMessage `json:"properties"`
+		}
+		if err := json.Unmarshal(row.Schema, &schema); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"required_fact_ids", "depends_on_intent_ids", "expected_plan_revision"} {
+			if _, ok := schema.Properties[name]; !ok {
+				t.Errorf("add_intent schema lacks %s", name)
+			}
+		}
+	}
 	// Operator retry queues the verifier run (deduplicated).
 	c, _, raw := phase5Request(t, s, http.MethodPost, fmt.Sprintf("/api/findings/%d/verifier", f.FindingID), "")
 	if c != 202 && c != 200 {

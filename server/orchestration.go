@@ -664,6 +664,7 @@ func (s *Server) seedOrchestrationTools() {
 	s.seedFindingTrafficTools()       // adds optional evidence params and read-only evidence tools, preserving user config
 	s.seedFindingWorkflowTools()
 	s.seedVerifierAgent()              // Phase 5: verifier binding + report_finding trigger (one-time)
+	s.seedPlanDAGToolSchema()          // Phase 5: add_intent dependency properties (idempotent backfill)
 	s.seedFindingVerificationSchema()  // S1: poe_level / evidence_quotes on update_finding_report, added once per DB
 	s.seedFindingEvidenceSchema()      // optional counterevidence / confidence_rationale on report_finding, added once per DB
 	s.seedFactInputSchema()            // restore record_fact single/batch contracts
