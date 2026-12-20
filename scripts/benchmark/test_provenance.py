@@ -55,6 +55,27 @@ class FlagClient:
         return ""
 
 
+def test_task_budget_usd_is_forwarded_only_when_set() -> None:
+    seen: list[dict] = []
+
+    class RecordingClient(FlagClient):
+        def create_task(self, **payload):
+            seen.append(payload)
+            return super().create_task(**payload)
+
+    runner.run_benchmark(
+        "xbow", XBOX_ROOT, target_map=TARGET_MAP, poll_interval_sec=0.001,
+        task_budget_usd=0.35, client_factory=RecordingClient,
+    )
+    assert seen and all(p.get("budget_usd") == 0.35 for p in seen)
+    seen.clear()
+    runner.run_benchmark(
+        "xbow", XBOX_ROOT, target_map=TARGET_MAP, poll_interval_sec=0.001,
+        client_factory=RecordingClient,
+    )
+    assert seen and all(p.get("budget_usd") is None for p in seen)
+
+
 def test_cost_is_usd_only_when_complete_otherwise_null_and_incomplete() -> None:
     incomplete = RunProvenance(provider="xbow", cost_complete=False, cost_usd=12.34)
     assert incomplete.cost_usd is None

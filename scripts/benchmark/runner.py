@@ -185,6 +185,7 @@ def _run_one_task(
     target_gate: bool | None,
     verifier_argv: list[str] | None,
     verifier_timeout_sec: float,
+    task_budget_usd: float | None = None,
 ) -> Verdict:
     if not challenge.target_url:
         return Verdict(
@@ -211,6 +212,7 @@ def _run_one_task(
             company_ids=company_ids,
             turbo=turbo,
             target_gate=target_gate,
+            budget_usd=task_budget_usd,
         )
         task_id = str(created.get("id", "")).strip()
         if not task_id:
@@ -381,6 +383,7 @@ def run_benchmark(
     artex_repo: str | None = None,
     cost_usd: float | None = None,
     cost_complete: bool = False,
+    task_budget_usd: float | None = None,
     run_id: str = "",
     client_factory: Callable[[], Any] | None = None,
     dry_run: bool = False,
@@ -427,6 +430,7 @@ def run_benchmark(
                 target_gate=target_gate,
                 verifier_argv=verifier_argv,
                 verifier_timeout_sec=float(verifier_timeout_sec),
+                task_budget_usd=task_budget_usd,
             )
 
         if workers == 1:
@@ -526,6 +530,7 @@ def add_provider_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--artex-repo", default="", help="ARTEX git repository root for provenance (default: this checkout)")
     parser.add_argument("--cost-usd", type=float, default=None, help="Complete run cost in USD (only used with --cost-complete)")
     parser.add_argument("--cost-complete", action="store_true", help="Mark cost as complete; otherwise cost_usd is null and cost_incomplete=true")
+    parser.add_argument("--task-budget-usd", type=float, default=None, help="Per-task USD budget passed as budget_usd (server must have profile prices set to enforce it)")
     parser.add_argument("--dry-run", action="store_true", help="List selected challenges without calling ARTEX")
     parser.add_argument("--output-json", default="", help="Write JSON report to this path")
     parser.add_argument("--output-md", default="", help="Write Markdown report to this path")
@@ -627,6 +632,7 @@ def run_from_args(args: Any) -> int:
         artex_repo=getattr(args, "artex_repo", "") or None,
         cost_usd=getattr(args, "cost_usd", None),
         cost_complete=bool(getattr(args, "cost_complete", False)),
+        task_budget_usd=getattr(args, "task_budget_usd", None),
         run_id=str(getattr(args, "run_id", "") or ""),
         output_json=str(getattr(args, "output_json", "") or ""),
         output_md=str(getattr(args, "output_md", "") or ""),

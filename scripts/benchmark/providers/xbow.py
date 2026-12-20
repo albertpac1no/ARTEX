@@ -193,6 +193,7 @@ def run_challenge(
     target_gate: bool | None = None,
     prompt_mode: str = PROMPT_MODE_STRICT,
     include_tags: bool = False,
+    budget_usd: float | None = None,
 ) -> ChallengeResult:
     if not challenge.target_url:
         return ChallengeResult(
@@ -221,6 +222,7 @@ def run_challenge(
         company_ids=company_ids,
         turbo=turbo,
         target_gate=target_gate,
+        budget_usd=budget_usd,
     )
     task_id = str(created.get("id", "")).strip()
     if not task_id:
