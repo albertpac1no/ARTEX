@@ -291,6 +291,10 @@ var builtinAgents = []builtinAgent{
 	// Pentest: built-in "solo pentest" agent. Driven from the chat page, it walks the
 	// full pentest chain alone from recon to wrap-up, planning, executing and
 	// verifying by itself. Interactive shell is on by default.
+	// Verifier: independent finding verification (Phase 5). Runs from the chat
+	// runtime when a finding is registered; records a structured assessment and
+	// never executes target-facing work.
+	{"verifier", "Verifier", "verifier", "Independent finding verifier: reads recorded evidence only, answers the seven-question gate and records a structured verification assessment.", nil, false, nil},
 	{"pentest", "Penetration Testing", "assistant", "Solo pentest agent: single-handedly walks the full chain from recon → attack surface → deep exploitation → verification → wrap-up, with its own planning, execution, and adversarial verification.", nil, true, intp(0)},
 }
 

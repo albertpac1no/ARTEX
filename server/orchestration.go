@@ -52,7 +52,8 @@ func (s *Server) hostTools(ctx context.Context) ([]actool.CoreTool, map[string][
 	tools = append(tools, s.toolDefenseBrief())
 	tools = append(tools, s.toolCryptoGateCheck())
 	tools = append(tools, s.toolCleanupManifest())
-	tools = append(tools, s.platformTools()...) // platform operation tools (create/edit skills/tools/MCP, for Auto)
+	tools = append(tools, s.toolSubmitVerificationAssessment()) // Phase 5: verifier-only write
+	tools = append(tools, s.platformTools()...)                 // platform operation tools (create/edit skills/tools/MCP, for Auto)
 	if agent.SandboxContextMissing(ctx) {
 		return tools, nil
 	}
@@ -571,6 +572,21 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 			// The report is saved above; verification only decides the status. A
 			// downgrade is recorded and reported, never used to drop the report.
 			status, note := s.assessFindingVerification(ctx, findingID, poe, a.EvidenceQuotes)
+			// Phase 5: once the independent verifier has assessed this evidence
+			// version, its outcome is authoritative and the reporter's report
+			// write never changes the verification state.
+			if prior, err := s.m.pg.LatestFindingAssessment(findingID, finding.EvidenceVersion); err == nil && prior != nil {
+				switch prior.Outcome {
+				case db.AssessmentConfirmed:
+					status, note = db.VerificationVerified, "confirmed by independent assessment #"+strconv.FormatInt(prior.ID, 10)
+				case db.AssessmentRefuted:
+					status, note = db.VerificationFalsePositive, "refuted by independent assessment #"+strconv.FormatInt(prior.ID, 10)
+				case db.AssessmentBlocked:
+					status, note = db.VerificationBlocked, "blocked by independent assessment #"+strconv.FormatInt(prior.ID, 10)
+				default:
+					status, note = db.VerificationUnverified, "inconclusive independent assessment #"+strconv.FormatInt(prior.ID, 10)
+				}
+			}
 			if err := s.m.pg.SetFindingVerification(findingID, status, poe, note); err != nil {
 				return actool.Errorf("report saved, but verification not recorded: " + err.Error()), nil
 			}
@@ -647,6 +663,7 @@ func (s *Server) seedOrchestrationTools() {
 	s.upgradeReporterTriggerMessage() // backfill migration for old DBs: makes the reporter send evidence_version back (one-time)
 	s.seedFindingTrafficTools()       // adds optional evidence params and read-only evidence tools, preserving user config
 	s.seedFindingWorkflowTools()
+	s.seedVerifierAgent()              // Phase 5: verifier binding + report_finding trigger (one-time)
 	s.seedFindingVerificationSchema()  // S1: poe_level / evidence_quotes on update_finding_report, added once per DB
 	s.seedFindingEvidenceSchema()      // optional counterevidence / confidence_rationale on report_finding, added once per DB
 	s.seedFactInputSchema()            // restore record_fact single/batch contracts

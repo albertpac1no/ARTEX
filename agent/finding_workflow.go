@@ -137,7 +137,51 @@ func isReporterForbiddenTool(agentKey, toolName string) bool {
 // Applied after ToolResolve: user descriptions and prompts remain intact, while
 // all actual reporters (including Planner and custom chat agents) see the same
 // API contract. Disabled/unbound tools are never reintroduced here.
+// verifierAllowedTools is the verifier's runtime allowlist (Phase 5). The DB
+// binding can only narrow it: a verifier never receives shell, file, finding or
+// report writes, even when misbound.
+var verifierAllowedTools = map[string]bool{
+	"submit_verification_assessment": true,
+	"get_task_node_detail":           true,
+	"list_task_findings":             true,
+	"list_findings":                  true,
+	"get_finding_traffic":            true,
+	"traffic_get":                    true,
+	"traffic_search":                 true,
+	"get_task_worker_trace":          true,
+	"list_task_worker_traces":        true,
+	"search_task_worker_traces":      true,
+	"get_task_graph":                 true,
+	"Skill":                          true,
+	"search_skills":                  true,
+	"TodoWrite":                      true,
+	"ask_operator":                   true,
+}
+
+// roleToolGuard applies the code-owned role separation after ToolResolve and
+// independent of the tools table bindings: the reporter cannot register findings
+// or submit assessments (its only finding write is update_finding_report), and
+// the verifier can only read recorded evidence and submit its assessment.
+func roleToolGuard(agentKey string, tools []actool.CoreTool) []actool.CoreTool {
+	if agentKey != "reporter" && agentKey != "verifier" {
+		return tools
+	}
+	out := make([]actool.CoreTool, 0, len(tools))
+	for _, tool := range tools {
+		name := tool.Name()
+		if agentKey == "reporter" && (name == "report_finding" || name == "submit_verification_assessment") {
+			continue
+		}
+		if agentKey == "verifier" && !verifierAllowedTools[name] {
+			continue
+		}
+		out = append(out, tool)
+	}
+	return out
+}
+
 func findingWorkflowTools(agentKey string, tools []actool.CoreTool) ([]actool.CoreTool, string) {
+	tools = roleToolGuard(agentKey, tools)
 	captureOff := trafficCaptureExplicitlyOff()
 	if !findingTrafficBindingEnabled() {
 		out := make([]actool.CoreTool, 0, len(tools))

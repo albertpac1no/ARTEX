@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -56,6 +57,7 @@ func (sc *Scheduler) Run(ctx context.Context) {
 		case <-t.C:
 			sc.s.reconcileConcurrency() // concurrency cap: start queued tasks as free slots appear
 			sc.step()
+			sc.s.reconcileRoEWindows() // Phase 5: auto-pause/resume tasks on RoE time-window boundaries
 		}
 	}
 }
@@ -345,8 +347,21 @@ func (sc *Scheduler) fireToolCalls(triggers []*db.AgentTrigger) {
 			continue
 		}
 		msgCtx := toolCallTriggerContext(e)
+		// Phase 5 verifier/reporter separation: when the verifier is active, a
+		// registered finding goes to the verifier first; the reporter is woken
+		// by a confirmed assessment instead of by the registration itself.
+		verifierFirst := false
+		if e.Tool == "report_finding" && !e.ToolIsErr && sc.s.verifierActive() {
+			if nodeID, findingID := findingIDsFromToolOutput(e.ToolOutput); findingID > 0 || nodeID > 0 {
+				verifierFirst = true
+				sc.s.postFindingVerification(e.TaskID, findingID, nodeID, 0)
+			}
+		}
 		for _, tr := range activatedTriggers(want, e, func(tr *db.AgentTrigger) *time.Time { return tr.ToolCallEnabledAt }) {
 			if !containsFold(tr.ToolNames, e.Tool) {
+				continue
+			}
+			if verifierFirst && tr.AgentKey == "reporter" {
 				continue
 			}
 			sc.s.StartTriggeredRun(tr.AgentKey, fmt.Sprintf("Tool trigger · %s · task#%d", e.Tool, e.TaskID), tr.ToolCallMessage+msgCtx, e.TaskID, true, e.TaskDesc, e.TaskGoal)
@@ -422,4 +437,25 @@ func (sc *Scheduler) saveFiredSet(key string, set map[int64]bool) {
 	if err := sc.pg.SetSchedState(key, string(b)); err != nil {
 		log.Printf("[scheduler] save %s failed: %v", key, err)
 	}
+}
+
+// findingIDsFromToolOutput reads the node id ("finding recorded: <id>") and the
+// standalone finding_id out of a successful report_finding tool result.
+func findingIDsFromToolOutput(out string) (nodeID, findingID int64) {
+	if i := strings.Index(out, "finding recorded:"); i >= 0 {
+		rest := out[i+len("finding recorded:"):]
+		j := 0
+		for j < len(rest) && rest[j] >= '0' && rest[j] <= '9' {
+			j++
+		}
+		nodeID, _ = strconv.ParseInt(rest[:j], 10, 64)
+	}
+	if m := regexp.MustCompile(`"finding_id"\s*:\s*"(\d+)"`).FindStringSubmatch(out); m != nil {
+		findingID, _ = strconv.ParseInt(m[1], 10, 64)
+		return
+	}
+	if m := regexp.MustCompile(`"finding_id"\s*:\s*(\d+)`).FindStringSubmatch(out); m != nil {
+		findingID, _ = strconv.ParseInt(m[1], 10, 64)
+	}
+	return
 }

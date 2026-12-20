@@ -39,6 +39,10 @@ type Input struct {
 	// appends a Reconciliation section for any gap (endgame "captured ≠ submitted").
 	Verified []db.VerifiedFindingRow
 
+	// Assessments carries the latest verifier assessment per standalone finding
+	// id (Phase 5); used by the SARIF export, nil-safe.
+	Assessments map[int64]*db.FindingAssessment
+
 	// OOBEvidence carries out-of-band callbacks bound to findings, keyed by
 	// finding node id. Supporting evidence only; it never upgrades verification.
 	OOBEvidence map[int64][]db.FindingOOBEvidence
