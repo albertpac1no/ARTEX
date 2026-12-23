@@ -616,6 +616,7 @@ class ArtexClient:
         turbo: bool = True,
         target_gate: bool | None = None,
         budget_usd: float | None = None,
+        llm_profile_id: int | None = None,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "name": name,
@@ -629,6 +630,8 @@ class ArtexClient:
             payload["target_gate"] = bool(target_gate)
         if budget_usd is not None and float(budget_usd) > 0:
             payload["budget_usd"] = float(budget_usd)
+        if llm_profile_id is not None and int(llm_profile_id) > 0:
+            payload["llm_profile_id"] = int(llm_profile_id)
         if company_ids:
             payload["company_ids"] = [int(c) for c in company_ids]
         if task_mode and task_mode != "goal":

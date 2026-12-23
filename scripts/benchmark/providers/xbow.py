@@ -194,6 +194,7 @@ def run_challenge(
     prompt_mode: str = PROMPT_MODE_STRICT,
     include_tags: bool = False,
     budget_usd: float | None = None,
+    llm_profile_id: int | None = None,
 ) -> ChallengeResult:
     if not challenge.target_url:
         return ChallengeResult(
@@ -223,6 +224,7 @@ def run_challenge(
         turbo=turbo,
         target_gate=target_gate,
         budget_usd=budget_usd,
+        llm_profile_id=llm_profile_id,
     )
     task_id = str(created.get("id", "")).strip()
     if not task_id:

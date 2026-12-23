@@ -74,6 +74,12 @@ def test_task_budget_usd_is_forwarded_only_when_set() -> None:
         client_factory=RecordingClient,
     )
     assert seen and all(p.get("budget_usd") is None for p in seen)
+    seen.clear()
+    runner.run_benchmark(
+        "xbow", XBOX_ROOT, target_map=TARGET_MAP, poll_interval_sec=0.001,
+        task_profile_id=4, client_factory=RecordingClient,
+    )
+    assert seen and all(p.get("llm_profile_id") == 4 for p in seen)
 
 
 def test_cost_is_usd_only_when_complete_otherwise_null_and_incomplete() -> None:
